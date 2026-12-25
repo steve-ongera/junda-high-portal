@@ -3881,7 +3881,7 @@ export default function FinancePayments() {
             )}
 
             {listLoading ? (
-              <TableSkeleton rows={5} columns={13} />
+              <TableSkeleton rows={5} columns={10} />
             ) : payments.length === 0 ? (
               <div className="empty-state">
                 <i className="bi bi-cash-stack"></i>
@@ -3901,9 +3901,7 @@ export default function FinancePayments() {
                         <th>Date</th>
                         <th>Admission No</th>
                         <th>Student</th>
-                        <th>Phone</th>
-                        <th>Guardian</th>
-                        <th>Guardian Phone</th>
+                       
                         <th>Class</th>
                         <th>Term</th>
                         <th className="text-end">Amount</th>
@@ -3925,9 +3923,7 @@ export default function FinancePayments() {
                             </span>
                           </td>
                           <td className="cell-name">{p.student_name}</td>
-                          <td>{p.student_phone || <span className="text-muted-soft">-</span>}</td>
-                          <td>{p.guardian_name || <span className="text-muted-soft">-</span>}</td>
-                          <td>{p.guardian_phone || <span className="text-muted-soft">-</span>}</td>
+                          
                           <td>
                             <span className="badge badge-neutral">{p.classroom}</span>
                           </td>
