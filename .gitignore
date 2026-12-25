@@ -1,0 +1,31 @@
+# Python / Django
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+env/
+*.log
+*.sqlite3
+media/
+staticfiles/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Node / Vite
+node_modules/
+dist/
+build/
+
+# Database dumps and backups
+*.sql
+*.dump
+*.bak
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

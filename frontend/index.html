@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0f2f5c" />
+
+    <!-- ============================================================
+         PER-SCHOOL EXAMPLE: Junda High School Shanzu
+         Subdomain: junda.masomoportal.co.ke
+         Everything below that mentioned "Masomo Portal" generically
+         now leads with the school's own name — this is the pattern
+         to repeat for every school row in your registry.
+         ============================================================ -->
+
+    <title>Junda High School Shanzu Student Portal | Results, Fees & Login | Masomo Portal</title>
+    <meta
+      name="description"
+      content="Official student portal for Junda High School Shanzu. Login to check exam results, fee statements, timetables and school announcements online, powered by Masomo Portal."
+    />
+
+    <!-- ============================================================
+         SEO KEYWORDS
+         "meta keywords" carries little weight with Google today, but
+         costs nothing and is still read by some smaller search engines
+         and directories — kept here as a belt-and-braces addition.
+         The real keyword work is making sure these same phrases appear
+         naturally in the page's visible <title>, <h1>, and body text.
+         Swap "Junda High School Shanzu" for the new school's name on each
+         per-school build.
+         ============================================================ -->
+    <meta
+      name="keywords"
+      content="Junda High School Shanzu, Junda High School Shanzu portal, Junda High School Shanzu student portal, Junda High School Shanzu login, Junda High School Shanzu results, Junda High School Shanzu KCSE results, Junda High School Shanzu fees, Junda High School Shanzu fee statement, Junda High School Shanzu timetable, Junda High School Shanzu admission, Masomo Portal, school portal Kenya, student portal Kenya, high school management system Kenya"
+    />
+
+    <meta name="robots" content="index, follow" />
+    <meta name="author" content="Steve Ongera" />
+    <link rel="canonical" href="https://junda.masomoportal.co.ke/" />
+
+    <!-- Open Graph / Facebook -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Junda High School Shanzu Portal" />
+    <meta property="og:title" content="Junda High School Shanzu Student Portal | Results, Fees & Login" />
+    <meta
+      property="og:description"
+      content="Results, fees, timetables and announcements for Junda High School Shanzu students and parents."
+    />
+    <meta property="og:url" content="https://junda.masomoportal.co.ke/" />
+    <meta property="og:image" content="https://junda.masomoportal.co.ke/junda_high_logo.png" />
+    <meta property="og:locale" content="en_KE" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Junda High School Shanzu Student Portal | Results, Fees & Login" />
+    <meta
+      name="twitter:description"
+      content="Results, fees, timetables and announcements for Junda High School Shanzu students and parents."
+    />
+    <meta name="twitter:image" content="https://junda.masomoportal.co.ke/junda_high_logo.png" />
+
+    <!-- Favicon — school's own badge, falls back to Masomo Portal mark if none supplied -->
+    <link rel="icon" type="image/png" href="/junda_high_logo.png" />
+    <link rel="apple-touch-icon" href="/junda_high_logo.png" />
+
+    <!-- Preconnect for faster CDN asset loading -->
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+
+    <!-- ============================================================
+         BOOT LOADER
+         Inline on purpose: it paints the moment the HTML arrives, before
+         the Bootstrap CDN files and the React bundle have downloaded, so
+         anyone opening junda.masomoportal.co.ke sees a circle straight
+         away instead of a blank page. Same size and colours as
+         .page-loader in main.css, so the hand-off to React's own loader
+         looks continuous.
+         Placed BEFORE the Bootstrap links so it appears first: the
+         stylesheets below are render-blocking, and this <style> is what
+         the browser can paint while it waits for them.
+         ============================================================ -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #f3f7fc; }
+      #boot-loader {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f3f7fc;
+      }
+      #boot-loader .ring {
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        border: 4px solid #e6f0fd;
+        border-top-color: #1a4fa0;
+        animation: boot-spin 0.8s linear infinite;
+      }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+    </style>
+
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css"
+    />
+
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+    />
+
+    <!-- ============================================================
+         STRUCTURED DATA (JSON-LD) — school-specific
+         "sameAs" should point to the school's own official website or
+         Facebook page if one exists — collect this during onboarding.
+         "keywords" is a valid JSON-LD property too — reinforces the
+         same terms for engines that parse structured data.
+         ============================================================ -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "EducationalOrganization",
+        "name": "Junda High School Shanzu",
+        "url": "https://junda.masomoportal.co.ke/",
+        "sameAs": [
+          "https://www.facebook.com/JundaHighSchool"
+        ],
+        "address": {
+          "@type": "PostalAddress",
+          "addressCountry": "KE"
+        },
+        "description": "Junda High School Shanzu's official student portal, provided by Masomo Portal.",
+        "keywords": "Junda High School Shanzu portal, Junda High School Shanzu results, Junda High School Shanzu fees, Junda High School Shanzu login, student portal Kenya",
+        "provider": {
+          "@type": "Organization",
+          "name": "Masomo Portal",
+          "founder": {
+            "@type": "Person",
+            "name": "Steve Ongera"
+          }
+        }
+      }
+    </script>
+  </head>
+
+  <body>
+    <!-- React replaces everything inside #root the moment it mounts -->
+    <div id="root">
+      <div id="boot-loader" role="status" aria-label="Loading Junda High School Shanzu portal">
+        <div class="ring"></div>
+      </div>
+    </div>
+
+    <noscript>Junda High School Shanzu Student Portal needs JavaScript enabled to run.</noscript>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
