@@ -225,7 +225,11 @@ export default function Login() {
 
         <footer className="login-card__footer">
           Masomo Portal © {new Date().getFullYear()} Designed &amp; Developed by{" "}
-          <a href="https://www.linkedin.com/in/steve-ongera/" target="_blank" rel="noopener noreferrer">
+          <a
+            href="https://www.google.com/search?q=Steve+Ongera"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             Steve Ongera
           </a>
         </footer>
