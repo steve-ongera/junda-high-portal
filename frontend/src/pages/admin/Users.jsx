@@ -3,6 +3,7 @@ import api from "../../services/api";
 import Breadcrumb from "../../components/Breadcrumb";
 import TableSkeleton from "../../components/TableSkeleton";
 import Pagination from "../../components/Pagination";
+import Modal from "../../components/Modal";
 
 const ROLE_OPTIONS = ["ADMIN","DIRECTOR", "TEACHER", "PARENT", "FINANCE" , "PRINCIPAL", "SECRETARY"]; // students are created via Admit Student
 
@@ -18,6 +19,10 @@ const ROLE_ICONS = {
   TEACHER: "bi-person-workspace",
   PARENT: "bi-people",
   FINANCE: "bi-cash-stack",
+};
+
+const emptyCreateForm = {
+  username: "", first_name: "", last_name: "", email: "", phone_number: "", role: "TEACHER", password: "",
 };
 
 const emptyEditForm = {
@@ -46,7 +51,7 @@ function errorText(err, fallback) {
 // ===========================================================================
 // Password input with eye toggle
 // ===========================================================================
-function PasswordInput({ value, onChange, required, placeholder }) {
+function PasswordInput({ value, onChange, required, placeholder, autoComplete }) {
   const [show, setShow] = useState(false);
 
   return (
@@ -56,6 +61,7 @@ function PasswordInput({ value, onChange, required, placeholder }) {
         className="form-control"
         required={required}
         placeholder={placeholder}
+        autoComplete={autoComplete}
         value={value}
         onChange={onChange}
         style={{ borderRight: "none" }}
@@ -119,9 +125,11 @@ function EditUserModal({ user, form, setForm, saving, error, onSave, onCancel })
                   <label className="form-label">Role</label>
                   <select
                     className="form-select"
+                    required
                     value={form.role}
                     onChange={(e) => setForm({ ...form, role: e.target.value })}
                   >
+                    <option value="" disabled>Select role…</option>
                     {ROLE_OPTIONS.map((r) => (
                       <option key={r} value={r}>{r}</option>
                     ))}
@@ -181,6 +189,82 @@ function EditUserModal({ user, form, setForm, saving, error, onSave, onCancel })
       </div>
       <div className="modal-backdrop show" style={{ zIndex: 1050 }} />
     </>
+  );
+}
+
+// ===========================================================================
+// Create User modal
+// ===========================================================================
+function CreateUserModal({ show, form, setForm, saving, error, onSave, onCancel }) {
+  const update = (field) => (e) => setForm({ ...form, [field]: e.target.value });
+
+  return (
+    <Modal
+      show={show}
+      onClose={onCancel}
+      closeOnBackdrop={false}
+      size="lg"
+      title={
+        <>
+          <i className="bi bi-person-plus" style={{ color: "var(--blue-700)" }}></i>
+          Create New User Account
+        </>
+      }
+      footer={
+        <>
+          <button type="button" className="btn btn-outline-secondary btn-sm" onClick={onCancel} disabled={saving}>
+            Cancel
+          </button>
+          <button type="submit" form="create-user-form" className="btn btn-primary btn-sm" disabled={saving}>
+            {saving ? "Creating..." : "Create Account"}
+          </button>
+        </>
+      }
+    >
+      <form id="create-user-form" onSubmit={onSave}>
+        {error && <div className="alert alert-danger py-2 px-3">{error}</div>}
+        <div className="row g-3">
+          <div className="col-md-6">
+            <label className="form-label">First Name</label>
+            <input className="form-control" required value={form.first_name} onChange={update("first_name")} />
+          </div>
+          <div className="col-md-6">
+            <label className="form-label">Last Name</label>
+            <input className="form-control" required value={form.last_name} onChange={update("last_name")} />
+          </div>
+          <div className="col-md-6">
+            <label className="form-label">Username</label>
+            <input className="form-control" required autoComplete="off" value={form.username} onChange={update("username")} />
+          </div>
+          <div className="col-md-6">
+            <label className="form-label">Role</label>
+            <select className="form-select" value={form.role} onChange={update("role")}>
+              {ROLE_OPTIONS.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select>
+          </div>
+          <div className="col-md-6">
+            <label className="form-label">Email</label>
+            <input type="email" className="form-control" value={form.email} onChange={update("email")} />
+          </div>
+          <div className="col-md-6">
+            <label className="form-label">Phone</label>
+            <input className="form-control" value={form.phone_number} onChange={update("phone_number")} />
+          </div>
+          <div className="col-12">
+            <label className="form-label">Password</label>
+            <PasswordInput
+              required
+              autoComplete="new-password"
+              value={form.password}
+              onChange={update("password")}
+              placeholder="Enter password"
+            />
+          </div>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -260,10 +344,10 @@ export default function AdminUsers() {
   const [message, setMessage] = useState("");
   const [messageType, setMessageType] = useState("info");
 
-  const [form, setForm] = useState({
-    username: "", first_name: "", last_name: "", email: "", phone_number: "", role: "TEACHER", password: "",
-  });
+  const [showCreate, setShowCreate] = useState(false);
+  const [form, setForm] = useState(emptyCreateForm);
   const [formSaving, setFormSaving] = useState(false);
+  const [createError, setCreateError] = useState("");
 
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -319,20 +403,37 @@ export default function AdminUsers() {
 
   useEffect(() => { loadUsers(); }, [loadUsers]);
 
+  // ---------------------------------------------------------------------
+  // Create user
+  // ---------------------------------------------------------------------
+  const openCreate = () => {
+    setForm(emptyCreateForm);
+    setCreateError("");
+    setShowCreate(true);
+  };
+
+  const cancelCreate = () => {
+    if (formSaving) return;
+    setShowCreate(false);
+    setForm(emptyCreateForm);
+    setCreateError("");
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     setMessage("");
+    setCreateError("");
     setFormSaving(true);
     try {
       await api.post("/users/", form);
-      setForm({ username: "", first_name: "", last_name: "", email: "", phone_number: "", role: "TEACHER", password: "" });
+      setShowCreate(false);
+      setForm(emptyCreateForm);
       setCurrentPage(1);
       await loadUsers();
       setMessage("Account created successfully.");
       setMessageType("success");
     } catch (err) {
-      setMessage(errorText(err, "Could not create account."));
-      setMessageType("danger");
+      setCreateError(errorText(err, "Could not create account."));
     } finally {
       setFormSaving(false);
     }
@@ -350,7 +451,7 @@ export default function AdminUsers() {
       email: user.email || "",
       phone_number: user.phone_number || "",
       national_id: user.national_id || "",
-      role: user.role,
+      role: ROLE_OPTIONS.includes(user.role) ? user.role : "", // blank/unknown: force a choice
       is_active_staff: user.is_active_staff ?? true,
     });
   };
@@ -460,68 +561,10 @@ export default function AdminUsers() {
         </div>
       )}
 
-      {/* Create User Form */}
-      <form className="card p-4 mb-4" onSubmit={submit}>
-        <h5 className="mb-3" style={{ fontWeight: 700, color: "var(--ink-900)" }}>
-          <i className="bi bi-person-plus me-2" style={{ color: "var(--blue-700)" }}></i>
-          Create New User Account
-        </h5>
-        <div className="row g-3">
-          <div className="col-md-3">
-            <label className="form-label">First Name</label>
-            <input className="form-control" required value={form.first_name}
-              onChange={(e) => setForm({ ...form, first_name: e.target.value })} />
-          </div>
-          <div className="col-md-3">
-            <label className="form-label">Last Name</label>
-            <input className="form-control" required value={form.last_name}
-              onChange={(e) => setForm({ ...form, last_name: e.target.value })} />
-          </div>
-          <div className="col-md-3">
-            <label className="form-label">Username</label>
-            <input className="form-control" required value={form.username}
-              onChange={(e) => setForm({ ...form, username: e.target.value })} />
-          </div>
-          <div className="col-md-3">
-            <label className="form-label">Role</label>
-            <select className="form-select" value={form.role}
-              onChange={(e) => setForm({ ...form, role: e.target.value })}>
-              {ROLE_OPTIONS.map((r) => (
-                <option key={r} value={r}>{r}</option>
-              ))}
-            </select>
-          </div>
-          <div className="col-md-4">
-            <label className="form-label">Email</label>
-            <input type="email" className="form-control" value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })} />
-          </div>
-          <div className="col-md-4">
-            <label className="form-label">Phone</label>
-            <input className="form-control" value={form.phone_number}
-              onChange={(e) => setForm({ ...form, phone_number: e.target.value })} />
-          </div>
-          <div className="col-md-4">
-            <label className="form-label">Password</label>
-            <PasswordInput
-              required
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              placeholder="Enter password"
-            />
-          </div>
-        </div>
-        <div className="mt-3 d-flex gap-2">
-          <button className="btn btn-primary" type="submit" disabled={formSaving}>
-            {formSaving ? "Creating..." : "Create Account"}
-          </button>
-        </div>
-      </form>
-
-      {/* Table with Search & Filters */}
+      {/* Users table: toolbar, rows and pagination in one card */}
       <div className="table-wrap">
-        <div className="table-wrap__header" style={{ flexDirection: "column", alignItems: "stretch", gap: "0.75rem" }}>
-          <div className="d-flex flex-wrap gap-2" style={{ width: "100%" }}>
+        <div className="table-wrap__header" style={{ flexDirection: "column", alignItems: "stretch", gap: "0.5rem" }}>
+          <div className="d-flex flex-wrap align-items-center gap-2" style={{ width: "100%" }}>
             <div style={{ flex: 1, minWidth: "200px", position: "relative" }}>
               <i className="bi bi-search" style={{ position: "absolute", left: "0.85rem", top: "50%", transform: "translateY(-50%)", color: "var(--ink-400)" }}></i>
               <input
@@ -545,10 +588,16 @@ export default function AdminUsers() {
               ))}
             </select>
             {hasActiveFilters && (
-              <button className="btn btn-sm btn-light" onClick={clearFilters}>
+              <button type="button" className="btn btn-sm btn-light" onClick={clearFilters}>
                 <i className="bi bi-x-lg"></i> Clear
               </button>
             )}
+            <span style={{ fontSize: "var(--fs-xs)", color: "var(--ink-400)" }}>
+              {totalItems} user{totalItems !== 1 ? "s" : ""}
+            </span>
+            <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>
+              <i className="bi bi-person-plus me-1"></i> New User
+            </button>
           </div>
 
           {hasActiveFilters && (
@@ -568,15 +617,6 @@ export default function AdminUsers() {
             </div>
           )}
 
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
-            <span style={{ fontWeight: 600, color: "var(--ink-900)" }}>
-              <i className="bi bi-people me-2"></i>
-              All Users
-            </span>
-            <span style={{ fontSize: "var(--fs-xs)", color: "var(--ink-400)" }}>
-              {totalItems} user{totalItems !== 1 ? "s" : ""}
-            </span>
-          </div>
         </div>
 
         {loading ? (
@@ -588,7 +628,7 @@ export default function AdminUsers() {
             <p className="text-muted-soft">
               {hasActiveFilters
                 ? "Try adjusting your search or filters"
-                : "Use the form above to create your first user account"}
+                : "Click New User to create your first account"}
             </p>
           </div>
         ) : (
@@ -662,20 +702,32 @@ export default function AdminUsers() {
             </table>
           </div>
         )}
+
+        {!loading && users.length > 0 && (
+          <div className="px-3 py-2 border-top">
+            <Pagination
+              currentPage={currentPage}
+              totalPages={totalPages}
+              onPageChange={handlePageChange}
+              itemsPerPage={itemsPerPage}
+              setItemsPerPage={(n) => { setItemsPerPage(n); setCurrentPage(1); }}
+              startIndex={startIndex}
+              endIndex={endIndex}
+              totalItems={totalItems}
+            />
+          </div>
+        )}
       </div>
 
-      {!loading && users.length > 0 && (
-        <Pagination
-          currentPage={currentPage}
-          totalPages={totalPages}
-          onPageChange={handlePageChange}
-          itemsPerPage={itemsPerPage}
-          setItemsPerPage={(n) => { setItemsPerPage(n); setCurrentPage(1); }}
-          startIndex={startIndex}
-          endIndex={endIndex}
-          totalItems={totalItems}
-        />
-      )}
+      <CreateUserModal
+        show={showCreate}
+        form={form}
+        setForm={setForm}
+        saving={formSaving}
+        error={createError}
+        onSave={submit}
+        onCancel={cancelCreate}
+      />
 
       {editingUser && (
         <EditUserModal

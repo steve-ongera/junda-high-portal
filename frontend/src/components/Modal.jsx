@@ -1,4 +1,8 @@
 // src/components/Modal.jsx
+import { useEffect, useRef, useState } from "react";
+
+const CENTERED = { x: 0, y: 0 };
+
 export default function Modal({
   show,
   onClose,
@@ -8,9 +12,62 @@ export default function Modal({
   footer,
   closeOnBackdrop = true,
 }) {
+  const isFullscreen = size === "fullscreen";
+
+  // ---- Drag by the header ----
+  // Hooks must stay above the early return below.
+  const [offset, setOffset] = useState(CENTERED);
+  const drag = useRef(null);
+  const contentRef = useRef(null);
+
+  // Re-centre when the modal closes or the window size changes.
+  useEffect(() => {
+    if (!show) {
+      drag.current = null;
+      setOffset(CENTERED);
+    }
+  }, [show]);
+
+  useEffect(() => {
+    const recentre = () => setOffset(CENTERED);
+    window.addEventListener("resize", recentre);
+    return () => window.removeEventListener("resize", recentre);
+  }, []);
+
   if (!show) return null;
 
-  const isFullscreen = size === "fullscreen";
+  const startDrag = (e) => {
+    if (isFullscreen || e.button !== 0) return;
+    if (e.target.closest("button, a, input, select, textarea")) return;
+    const rect = contentRef.current.getBoundingClientRect();
+    const headerHeight = e.currentTarget.offsetHeight;
+    drag.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origin: offset,
+      // limits that keep the modal sides and header on screen
+      minX: -rect.left,
+      maxX: window.innerWidth - rect.right,
+      minY: -rect.top,
+      maxY: window.innerHeight - rect.top - headerHeight,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault(); // no text selection while dragging
+  };
+
+  const moveDrag = (e) => {
+    const d = drag.current;
+    if (!d) return;
+    const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+    setOffset({
+      x: d.origin.x + clamp(e.clientX - d.startX, d.minX, d.maxX),
+      y: d.origin.y + clamp(e.clientY - d.startY, d.minY, d.maxY),
+    });
+  };
+
+  const endDrag = () => {
+    drag.current = null;
+  };
 
   const handleBackdropClick = (e) => {
     if (closeOnBackdrop && e.target === e.currentTarget) {
@@ -75,8 +132,10 @@ export default function Modal({
           onClick={(e) => e.stopPropagation()}
         >
           <div
+            ref={contentRef}
             className="modal-content"
             style={{
+              transform: isFullscreen ? "none" : `translate(${offset.x}px, ${offset.y}px)`,
               position: "relative",
               display: "flex",
               flexDirection: "column",
@@ -95,12 +154,20 @@ export default function Modal({
             {/* Modal Header */}
             <div
               className="modal-header"
+              onPointerDown={startDrag}
+              onPointerMove={moveDrag}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
               style={{
+                cursor: isFullscreen ? "default" : "move",
+                touchAction: isFullscreen ? "auto" : "none",
+                userSelect: "none",
                 display: "flex",
                 flexShrink: 0,
                 alignItems: "center",
                 justifyContent: "space-between",
-                padding: "1rem 1.5rem",
+                padding: "0.35rem 0.6rem 0.35rem 0.85rem",
+                minHeight: 0,
                 borderBottom: "1px solid var(--border-color)",
                 borderTopLeftRadius: isFullscreen ? 0 : "var(--radius-lg)",
                 borderTopRightRadius: isFullscreen ? 0 : "var(--radius-lg)",
@@ -113,7 +180,8 @@ export default function Modal({
                   margin: 0,
                   fontFamily: "var(--font-display)",
                   fontWeight: 700,
-                  fontSize: "var(--fs-md)",
+                  fontSize: "var(--fs-sm)",
+                  lineHeight: 1.3,
                   color: "var(--ink-900)",
                   display: "flex",
                   alignItems: "center",
@@ -122,26 +190,31 @@ export default function Modal({
               >
                 {title}
               </h5>
+              {/* no "btn-close" class: Bootstrap would draw a second X behind the icon */}
               <button
                 type="button"
-                className="btn-close"
                 onClick={onClose}
                 aria-label="Close"
                 style={{
-                  padding: "0.5rem",
-                  margin: "-0.5rem -0.5rem -0.5rem auto",
+                  display: "grid",
+                  placeItems: "center",
+                  width: "22px",
+                  height: "22px",
+                  flexShrink: 0,
+                  padding: 0,
+                  marginLeft: "auto",
                   backgroundColor: "transparent",
                   border: 0,
                   borderRadius: "var(--radius-sm)",
-                  opacity: 0.5,
+                  opacity: 0.6,
                   cursor: "pointer",
-                  fontSize: "1.2rem",
+                  fontSize: "11px",
                   lineHeight: 1,
                   color: "var(--ink-600)",
                   transition: "opacity 0.15s ease",
                 }}
                 onMouseEnter={(e) => (e.currentTarget.style.opacity = 1)}
-                onMouseLeave={(e) => (e.currentTarget.style.opacity = 0.5)}
+                onMouseLeave={(e) => (e.currentTarget.style.opacity = 0.6)}
               >
                 <i className="bi bi-x-lg"></i>
               </button>

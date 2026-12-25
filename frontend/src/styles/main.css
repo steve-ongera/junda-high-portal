@@ -3188,3 +3188,18 @@ select { padding-right: 2rem !important; box-sizing: border-box; }
   .login-card .form-control { font-size: 16px; height: 48px; }
   .login-card .login-submit { height: 48px; }
 }
+
+/* Keep autofilled login fields white, so they match empty ones and the label
+   doesn't show as a white box. The inset shadow paints over the browser's
+   blue autofill fill, which background-color cannot override. */
+.login-card .form-control:-webkit-autofill,
+.login-card .form-control:-webkit-autofill:hover {
+  -webkit-box-shadow: 0 0 0 1000px var(--surface) inset;
+  box-shadow: 0 0 0 1000px var(--surface) inset;
+  -webkit-text-fill-color: var(--ink-900);
+  caret-color: var(--ink-900);
+}
+.login-card .form-control:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px var(--surface) inset, var(--shadow-focus);
+  box-shadow: 0 0 0 1000px var(--surface) inset, var(--shadow-focus);
+}
