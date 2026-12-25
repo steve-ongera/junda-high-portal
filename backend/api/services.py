@@ -133,19 +133,20 @@ def validate_login_username(username):
 
 
 def register_failed_login(user, ip_address, result):
+    """Logs a failed attempt and locks the account at the limit. Returns True if it just locked."""
     models.LoginAttemptLog.objects.create(
         username_attempted=user.username, user=user, ip_address=ip_address, result=result
     )
 
-    # In DEBUG, track it in the log for visibility but never actually lock
-    # the account - matches the STK-push DEBUG-bypass convention already
-    # used elsewhere in this codebase.
-    if settings.DEBUG or not user.requires_2fa:
-        return False
+    # An expired lock starts a fresh count
+    if user.locked_until and user.locked_until <= timezone.now():
+        user.failed_login_attempts = 0
+        user.locked_until = None
 
     user.failed_login_attempts += 1
     user.last_failed_login_at = timezone.now()
     locked_now = False
+
     if user.failed_login_attempts >= settings.ACCOUNT_LOCKOUT_MAX_ATTEMPTS:
         user.locked_until = timezone.now() + timedelta(minutes=settings.ACCOUNT_LOCKOUT_DURATION_MINUTES)
         locked_now = True
@@ -159,7 +160,6 @@ def register_failed_login(user, ip_address, result):
         )
         notify_admins_account_locked(user)
     elif user.failed_login_attempts == settings.ACCOUNT_LOCKOUT_MAX_ATTEMPTS - 1:
-        # Warn admins one attempt before lockout, not on every single failure.
         notify_admins_suspicious_activity(user)
 
     return locked_now

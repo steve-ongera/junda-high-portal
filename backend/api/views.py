@@ -49,10 +49,17 @@ def custom_500(request):
 # ---------------------------------------------------------------------------
 # AUTH
 # ---------------------------------------------------------------------------
+
+
 class LoginView(APIView):
+    authentication_classes = []  # an old token in the browser must never block a login
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
+
+    LOCKED_MESSAGE = (
+        "This account is locked due to multiple failed attempts. Contact your administrator."
+    )
 
     def post(self, request):
         serializer = serializers.LoginRequestSerializer(data=request.data)
@@ -66,21 +73,29 @@ class LoginView(APIView):
 
         user = models.User.objects.filter(username=username).first()
 
-        if user and user.requires_2fa and user.is_locked and not settings.DEBUG:
+        if user and user.is_locked:
             models.LoginAttemptLog.objects.create(
                 username_attempted=username, user=user, ip_address=ip,
                 result=models.LoginAttemptLog.Result.ACCOUNT_LOCKED,
             )
+            return Response({"detail": self.LOCKED_MESSAGE}, status=423)
+
+        # Only say "suspended" to someone who knows the password
+        if user and not user.is_active_staff and user.check_password(password):
             return Response(
-                {"detail": "This account is locked due to multiple failed attempts. Contact your administrator."},
-                status=423,
+                {"detail": "This account has been suspended. Contact your administrator."},
+                status=403,
             )
 
         authed = authenticate(request, username=username, password=password)
 
         if not authed:
             if user:
-                services.register_failed_login(user, ip, models.LoginAttemptLog.Result.BAD_PASSWORD)
+                locked_now = services.register_failed_login(
+                    user, ip, models.LoginAttemptLog.Result.BAD_PASSWORD
+                )
+                if locked_now:
+                    return Response({"detail": self.LOCKED_MESSAGE}, status=423)
             else:
                 models.LoginAttemptLog.objects.create(
                     username_attempted=username, ip_address=ip,
@@ -110,6 +125,7 @@ class LoginView(APIView):
 
 
 class VerifyOtpView(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "otp_verify"
@@ -125,6 +141,12 @@ class VerifyOtpView(APIView):
         user = generics.get_object_or_404(models.User, pk=user_id)
         ip = utils.get_client_ip(request)
 
+        if not user.is_active or not user.is_active_staff:
+            return Response(
+                {"detail": "This account has been suspended. Contact your administrator."},
+                status=403,
+            )
+
         if user.is_locked:
             return Response({"detail": "This account is locked. Contact your administrator."}, status=423)
 
@@ -135,7 +157,7 @@ class VerifyOtpView(APIView):
 
         services.reset_failed_logins(user)
         return Response(services.issue_tokens_for_user(user))
-
+    
 
 class ForgotPasswordRequestView(APIView):
     """Students only. Admin/Teacher/Finance/Parent accounts must be reset by an Admin."""
@@ -4711,7 +4733,7 @@ class MiscPaymentViewSet(viewsets.ReadOnlyModelViewSet):
 # ---------------------------------------------------------------------------
 class DirectorDashboardStatsView(APIView):
     """GET /api/v1/director/dashboard/"""
-    permission_classes = [utils.IsDirector]
+    permission_classes = [utils.IsSchoolOffice]
 
     def get(self, request):
         current_year = models.AcademicYear.objects.filter(is_current=True).first()
@@ -4856,7 +4878,7 @@ class DirectorPaymentsView(generics.ListAPIView):
     payload plus `summary` (total + count of the FILTERED set).
     page_size goes up to 5000, which the print/PDF button uses.
     """
-    permission_classes = [utils.IsDirector]
+    permission_classes = [utils.IsSchoolOffice]
     serializer_class = serializers.PaymentListSerializer
     pagination_class = PaymentPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
