@@ -553,18 +553,7 @@ export default function SecurityMonitor() {
         )}
       </div>
 
-      <div className="card mt-3" style={{ background: "var(--bg-app)" }}>
-        <div className="card-body" style={{ padding: "0.75rem 1.25rem" }}>
-          <div style={{ display: "flex", alignItems: "flex-start", gap: "0.75rem", fontSize: "var(--fs-sm)", flexWrap: "wrap" }}>
-            <i className="bi bi-info-circle" style={{ color: "var(--blue-700)", fontSize: "1.1rem", marginTop: "0.1rem" }}></i>
-            <span style={{ color: "var(--ink-600)" }}>
-              <strong>About this page:</strong> This monitor tracks all login attempts including OTP verification.
-              Accounts are automatically locked after multiple failed attempts. Use the <strong>Locked Accounts</strong> tab
-              (or the Unlock button on a lockout entry in the log) to unlock users when needed.
-            </span>
-          </div>
-        </div>
-      </div>
+      
     </div>
   );
 }
