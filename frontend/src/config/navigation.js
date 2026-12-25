@@ -39,6 +39,10 @@ export const NAV_BY_ROLE = {
       label: "Finance",
       items: [
         { to: "/admin/fees", icon: "bi-cash-coin", label: "Fee Structures" },
+        { to: "/finance/structures", icon: "bi-receipt", label: "Finance Fee Structures" },
+        { to: "/admin/invoices", icon: "bi-file-earmark-text", label: "Invoices" },
+        { to: "/admin/payments", icon: "bi-cash-stack", label: "Payments" },
+        { to: "/admin/all-payments", icon: "bi-clock-history", label: "All Payments" },
         { to: "/admin/expenses", icon: "bi-wallet2", label: "Expenses" },
         { to: "/admin/verify-receipt", icon: "bi-qr-code-scan", label: "Verify Receipt" },
         { to: "/admin/fee-cards", icon: "bi-credit-card-2-front", label: "Fee Update Cards" },
@@ -46,6 +50,15 @@ export const NAV_BY_ROLE = {
         { to: "/admin/finance-reports/collections", icon: "bi-graph-up-arrow", label: "Collections Report" },
         { to: "/admin/finance-reports/class-analysis", icon: "bi-bar-chart-steps", label: "Class Analysis" },
         { to: "/admin/finance-reports/detailed", icon: "bi-table", label: "Students Fee Balance" },
+      ],
+    },
+    {
+      label: "Role Dashboards",
+      items: [
+        { to: "/director", icon: "bi-briefcase", label: "Director View" },
+        { to: "/principal", icon: "bi-mortarboard", label: "Principal View" },
+        { to: "/secretary", icon: "bi-person-vcard", label: "Secretary View" },
+        { to: "/finance", icon: "bi-bank", label: "Finance View" },
       ],
     },
     {

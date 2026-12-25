@@ -186,6 +186,9 @@ export default function AdminClassrooms() {
   // display preference - resets to normal every time the modal is opened.
   const [modalFullscreen, setModalFullscreen] = useState(false);
 
+  // Which section of the View modal is showing: "students" or "ranking"
+  const [viewTab, setViewTab] = useState("students");
+
   // ---- View modal: term/exam selectors + ranking/results + report cards ----
   const [viewTerms, setViewTerms] = useState([]);
   const [viewSelectedTerm, setViewSelectedTerm] = useState("");
@@ -394,6 +397,7 @@ export default function AdminClassrooms() {
   const openView = async (classroom) => {
     setViewClassroom(classroom);
     setShowViewModal(true);
+    setViewTab("students");
     setModalFullscreen(false);
     setViewStudents([]);
     setViewStudentsLoading(true);
@@ -2011,261 +2015,288 @@ export default function AdminClassrooms() {
               )}
             </div>
 
-            <hr />
+            <ul className="nav nav-tabs mb-3" role="tablist">
+              {[
+                { key: "students", label: "Students in this Class", icon: "bi-people" },
+                { key: "ranking", label: "Class Ranking & Report Cards", icon: "bi-bar-chart-line" },
+              ].map((tab) => (
+                <li className="nav-item" role="presentation" key={tab.key}>
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`class-tab-${tab.key}`}
+                    aria-selected={viewTab === tab.key}
+                    aria-controls={`class-panel-${tab.key}`}
+                    className={`nav-link${viewTab === tab.key ? " active" : ""}`}
+                    onClick={() => setViewTab(tab.key)}
+                  >
+                    <i className={`bi ${tab.icon} me-2`}></i>
+                    {tab.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
 
-            <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-              <h6 className="mb-0" style={{ fontWeight: 700 }}>
-                <i className="bi bi-people me-2"></i>
-                Students in this Class
-              </h6>
-              <div className="d-flex gap-2">
-                <button
-                  className="btn btn-sm btn-outline-success"
-                  onClick={handleDownloadRoster}
-                  disabled={viewStudentsLoading || viewStudents.length === 0}
-                >
-                  <i className="bi bi-download me-1"></i>
-                  Download CSV
-                </button>
-                <button
-                  className="btn btn-sm btn-outline-primary"
-                  onClick={handleDownloadRosterPdf}
-                  disabled={viewStudentsLoading || viewStudents.length === 0 || downloadingRosterPdf}
-                >
-                  {downloadingRosterPdf ? (
-                    <>
-                      <span className="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
-                      Preparing...
-                    </>
-                  ) : (
-                    <>
-                      <i className="bi bi-file-earmark-pdf me-1"></i>
-                      Download PDF
-                    </>
-                  )}
-                </button>
+            {viewTab === "students" && (
+            <div role="tabpanel" id="class-panel-students" aria-labelledby="class-tab-students">
+              <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                <h6 className="mb-0" style={{ fontWeight: 700 }}>
+                  <i className="bi bi-people me-2"></i>
+                  Students in this Class
+                </h6>
+                <div className="d-flex gap-2">
+                  <button
+                    className="btn btn-sm btn-outline-success"
+                    onClick={handleDownloadRoster}
+                    disabled={viewStudentsLoading || viewStudents.length === 0}
+                  >
+                    <i className="bi bi-download me-1"></i>
+                    Download CSV
+                  </button>
+                  <button
+                    className="btn btn-sm btn-outline-primary"
+                    onClick={handleDownloadRosterPdf}
+                    disabled={viewStudentsLoading || viewStudents.length === 0 || downloadingRosterPdf}
+                  >
+                    {downloadingRosterPdf ? (
+                      <>
+                        <span className="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                        Preparing...
+                      </>
+                    ) : (
+                      <>
+                        <i className="bi bi-file-earmark-pdf me-1"></i>
+                        Download PDF
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
+
+              {viewClassroom.is_promoted && (
+                <div className="alert alert-info py-2 px-3 mb-3" style={{ fontSize: "var(--fs-xs)" }}>
+                  <i className="bi bi-info-circle me-1"></i>
+                  This class has been promoted
+                  {viewClassroom.promoted_to_label ? ` to ${viewClassroom.promoted_to_label}` : ""}.
+                  The list below is the <strong>historical roster</strong> — who was in this
+                  class in {viewClassroom.academic_year_year} — not who's currently active here.
+                  Their {viewClassroom.academic_year_year} marks, ranking and report cards are
+                  still available in the Class Ranking & Report Cards tab.
+                </div>
+              )}
+
+              {viewStudentsLoading ? (
+                <div className="text-center py-4">
+                  <span className="spinner-border spinner-border-sm me-2"></span>
+                  Loading students...
+                </div>
+              ) : viewStudents.length === 0 ? (
+                <p className="text-muted-soft">No active students in this classroom yet.</p>
+              ) : (
+                <div className="table-responsive" style={{ maxHeight: "400px", overflowY: "auto" }}>
+                  <table className="table table-sm table-hover mb-0">
+                    <thead>
+                      <tr>
+                        <th>Admission No</th>
+                        <th>Name</th>
+                        <th>Status</th>
+                        <th>Gender</th>
+                        <th>DOB</th>
+                        <th>Email</th>
+                        <th>Phone</th>
+                        <th>National ID</th>
+                        <th>Parent/Guardian</th>
+                        <th>Parent Phone</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {viewStudents.map((s) => {
+                        const primaryGuardian = s.guardians?.[0];
+                        return (
+                          <tr key={s.id}>
+                            <td style={{ fontWeight: 600 }}>{s.admission_no}</td>
+                            <td>{s.full_name}</td>
+                            <td>
+                              {s.enrollment_status_display ? (
+                                <span className={`badge ${s.enrollment_status === "ACTIVE" ? "badge-success" : "badge-neutral"}`}>
+                                  {s.enrollment_status_display}
+                                </span>
+                              ) : "-"}
+                            </td>
+                            <td>{s.gender === "M" ? "Male" : "Female"}</td>
+                            <td>{s.date_of_birth || "-"}</td>
+                            <td>{s.email || "-"}</td>
+                            <td>{s.phone_number || "-"}</td>
+                            <td>{s.national_id || "-"}</td>
+                            <td>
+                              {primaryGuardian
+                                ? `${primaryGuardian.name} (${primaryGuardian.relationship})`
+                                : "-"}
+                            </td>
+                            <td>{primaryGuardian?.phone_number || "-"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
             </div>
-
-            {viewClassroom.is_promoted && (
-              <div className="alert alert-info py-2 px-3 mb-3" style={{ fontSize: "var(--fs-xs)" }}>
-                <i className="bi bi-info-circle me-1"></i>
-                This class has been promoted
-                {viewClassroom.promoted_to_label ? ` to ${viewClassroom.promoted_to_label}` : ""}.
-                The list below is the <strong>historical roster</strong> — who was in this
-                class in {viewClassroom.academic_year_year} — not who's currently active here.
-                Their {viewClassroom.academic_year_year} marks, ranking and report cards are
-                still available below.
-              </div>
             )}
 
-            {viewStudentsLoading ? (
-              <div className="text-center py-4">
-                <span className="spinner-border spinner-border-sm me-2"></span>
-                Loading students...
+            {/* ---------------- RANKING / RESULTS + REPORT CARDS ---------------- */}
+            {viewTab === "ranking" && (
+            <div role="tabpanel" id="class-panel-ranking" aria-labelledby="class-tab-ranking">
+              <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                <h6 className="mb-0" style={{ fontWeight: 700 }}>
+                  <i className="bi bi-bar-chart-line me-2"></i>
+                  Class Ranking & Report Cards
+                </h6>
+                <div className="d-flex gap-2 align-items-center flex-wrap">
+                  <select
+                    className="form-select form-select-sm"
+                    style={{ width: "auto" }}
+                    value={viewSelectedTerm}
+                    onChange={(e) => handleViewTermChange(e.target.value)}
+                  >
+                    <option value="">Select term...</option>
+                    {viewTerms.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.get_term_number_display || `Term ${t.term_number}`}
+                        {t.is_current ? " (current)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="form-select form-select-sm"
+                    style={{ width: "auto" }}
+                    value={viewSelectedExam}
+                    onChange={(e) => handleViewExamChange(e.target.value)}
+                    disabled={!viewSelectedTerm || viewResultsLoading}
+                    title="Filter ranking to a single exam, or combine every exam this term"
+                  >
+                    <option value="">All Exams (combined)</option>
+                    {viewExams.map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        {ex.name} ({ex.exam_type_name}){!ex.is_published ? " — unpublished" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="btn btn-sm btn-outline-primary"
+                    onClick={() => requestPrint("ALL")}
+                    disabled={!viewResults || !viewResults.results?.length || printingReportCard === "ALL"}
+                  >
+                    {printingReportCard === "ALL" ? (
+                      <>
+                        <span className="spinner-border spinner-border-sm me-1"></span>
+                        Preparing...
+                      </>
+                    ) : (
+                      <>
+                        <i className="bi bi-printer me-1"></i>
+                        Print All Report Cards
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-            ) : viewStudents.length === 0 ? (
-              <p className="text-muted-soft">No active students in this classroom yet.</p>
-            ) : (
-              <div className="table-responsive" style={{ maxHeight: "400px", overflowY: "auto" }}>
-                <table className="table table-sm table-hover mb-0">
-                  <thead>
-                    <tr>
-                      <th>Admission No</th>
-                      <th>Name</th>
-                      <th>Status</th>
-                      <th>Gender</th>
-                      <th>DOB</th>
-                      <th>Email</th>
-                      <th>Phone</th>
-                      <th>National ID</th>
-                      <th>Parent/Guardian</th>
-                      <th>Parent Phone</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {viewStudents.map((s) => {
-                      const primaryGuardian = s.guardians?.[0];
-                      return (
-                        <tr key={s.id}>
-                          <td style={{ fontWeight: 600 }}>{s.admission_no}</td>
-                          <td>{s.full_name}</td>
+
+              {viewSelectedTerm && !viewResultsLoading && (
+                <p className="text-muted-soft mb-2" style={{ fontSize: "var(--fs-xs)" }}>
+                  Ranking based on: <strong>{currentExamLabel()}</strong>
+                  {viewExams.length === 0 && " — no exams configured yet for this grade/term."}
+                  {viewClassroom.is_promoted && viewExams.length > 0 &&
+                    ` — showing the ${viewClassroom.academic_year_year} cohort, including students since promoted.`}
+                  {viewResults?.overall_size
+                    ? ` Overall position is across all ${viewClassroom.grade_level_name} streams (${viewResults.overall_size} students).`
+                    : ""}
+                  {viewResults?.grading_scale?.name
+                    ? ` Grading scale: ${viewResults.grading_scale.name}${viewResults.grading_scale.version ? ` (v${viewResults.grading_scale.version})` : ""}.`
+                    : ""}
+                </p>
+              )}
+
+              {viewResultsLoading ? (
+                <div className="text-center py-4">
+                  <span className="spinner-border spinner-border-sm me-2"></span>
+                  Loading results...
+                </div>
+              ) : !viewSelectedTerm ? (
+                <p className="text-muted-soft">Select a term to view class ranking and results.</p>
+              ) : !viewResults || !viewResults.results?.length ? (
+                <p className="text-muted-soft">No students found for this classroom/term.</p>
+              ) : (
+                <div className="table-responsive" style={{ maxHeight: "400px", overflowY: "auto" }}>
+                  <table className="table table-sm table-hover mb-0">
+                    <thead>
+                      <tr>
+                        <th style={{ width: "60px" }}>Class Pos</th>
+                        <th style={{ width: "70px" }}>Overall Pos</th>
+                        <th>Admission No</th>
+                        <th>Name</th>
+                        <th>Status</th>
+                        <th>Average %</th>
+                        <th>Total Marks</th>
+                        <th>Grade</th>
+                        <th>Points</th>
+                        <th>Remark</th>
+                        <th>Fee Balance</th>
+                        <th style={{ width: "90px" }}>Report</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {viewResults.results.map((r) => (
+                        <tr key={r.enrollment_id}>
+                          <td style={{ fontWeight: 700 }}>{r.class_position ?? "-"}</td>
+                          <td style={{ fontWeight: 700 }}>{r.overall_position ?? "-"}</td>
+                          <td>{r.admission_no}</td>
+                          <td>{r.full_name}</td>
                           <td>
-                            {s.enrollment_status_display ? (
-                              <span className={`badge ${s.enrollment_status === "ACTIVE" ? "badge-success" : "badge-neutral"}`}>
-                                {s.enrollment_status_display}
+                            {r.enrollment_status_display ? (
+                              <span className={`badge ${r.enrollment_status === "ACTIVE" ? "badge-success" : "badge-neutral"}`}>
+                                {r.enrollment_status_display}
                               </span>
                             ) : "-"}
                           </td>
-                          <td>{s.gender === "M" ? "Male" : "Female"}</td>
-                          <td>{s.date_of_birth || "-"}</td>
-                          <td>{s.email || "-"}</td>
-                          <td>{s.phone_number || "-"}</td>
-                          <td>{s.national_id || "-"}</td>
+                          <td>{r.average_marks != null ? `${r.average_marks}%` : "-"}</td>
+                          <td>{r.total_marks != null ? r.total_marks : "-"}</td>
+                          <td>{r.overall_grade || "-"}</td>
+                          <td>{r.average_points ?? "-"}</td>
                           <td>
-                            {primaryGuardian
-                              ? `${primaryGuardian.name} (${primaryGuardian.relationship})`
-                              : "-"}
-                          </td>
-                          <td>{primaryGuardian?.phone_number || "-"}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            <hr />
-
-            {/* ---------------- RANKING / RESULTS + REPORT CARDS ---------------- */}
-            <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-              <h6 className="mb-0" style={{ fontWeight: 700 }}>
-                <i className="bi bi-bar-chart-line me-2"></i>
-                Class Ranking & Report Cards
-              </h6>
-              <div className="d-flex gap-2 align-items-center flex-wrap">
-                <select
-                  className="form-select form-select-sm"
-                  style={{ width: "auto" }}
-                  value={viewSelectedTerm}
-                  onChange={(e) => handleViewTermChange(e.target.value)}
-                >
-                  <option value="">Select term...</option>
-                  {viewTerms.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.get_term_number_display || `Term ${t.term_number}`}
-                      {t.is_current ? " (current)" : ""}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="form-select form-select-sm"
-                  style={{ width: "auto" }}
-                  value={viewSelectedExam}
-                  onChange={(e) => handleViewExamChange(e.target.value)}
-                  disabled={!viewSelectedTerm || viewResultsLoading}
-                  title="Filter ranking to a single exam, or combine every exam this term"
-                >
-                  <option value="">All Exams (combined)</option>
-                  {viewExams.map((ex) => (
-                    <option key={ex.id} value={ex.id}>
-                      {ex.name} ({ex.exam_type_name}){!ex.is_published ? " — unpublished" : ""}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  className="btn btn-sm btn-outline-primary"
-                  onClick={() => requestPrint("ALL")}
-                  disabled={!viewResults || !viewResults.results?.length || printingReportCard === "ALL"}
-                >
-                  {printingReportCard === "ALL" ? (
-                    <>
-                      <span className="spinner-border spinner-border-sm me-1"></span>
-                      Preparing...
-                    </>
-                  ) : (
-                    <>
-                      <i className="bi bi-printer me-1"></i>
-                      Print All Report Cards
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {viewSelectedTerm && !viewResultsLoading && (
-              <p className="text-muted-soft mb-2" style={{ fontSize: "var(--fs-xs)" }}>
-                Ranking based on: <strong>{currentExamLabel()}</strong>
-                {viewExams.length === 0 && " — no exams configured yet for this grade/term."}
-                {viewClassroom.is_promoted && viewExams.length > 0 &&
-                  ` — showing the ${viewClassroom.academic_year_year} cohort, including students since promoted.`}
-                {viewResults?.overall_size
-                  ? ` Overall position is across all ${viewClassroom.grade_level_name} streams (${viewResults.overall_size} students).`
-                  : ""}
-                {viewResults?.grading_scale?.name
-                  ? ` Grading scale: ${viewResults.grading_scale.name}${viewResults.grading_scale.version ? ` (v${viewResults.grading_scale.version})` : ""}.`
-                  : ""}
-              </p>
-            )}
-
-            {viewResultsLoading ? (
-              <div className="text-center py-4">
-                <span className="spinner-border spinner-border-sm me-2"></span>
-                Loading results...
-              </div>
-            ) : !viewSelectedTerm ? (
-              <p className="text-muted-soft">Select a term to view class ranking and results.</p>
-            ) : !viewResults || !viewResults.results?.length ? (
-              <p className="text-muted-soft">No students found for this classroom/term.</p>
-            ) : (
-              <div className="table-responsive" style={{ maxHeight: "400px", overflowY: "auto" }}>
-                <table className="table table-sm table-hover mb-0">
-                  <thead>
-                    <tr>
-                      <th style={{ width: "60px" }}>Class Pos</th>
-                      <th style={{ width: "70px" }}>Overall Pos</th>
-                      <th>Admission No</th>
-                      <th>Name</th>
-                      <th>Status</th>
-                      <th>Average %</th>
-                      <th>Total Marks</th>
-                      <th>Grade</th>
-                      <th>Points</th>
-                      <th>Remark</th>
-                      <th>Fee Balance</th>
-                      <th style={{ width: "90px" }}>Report</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {viewResults.results.map((r) => (
-                      <tr key={r.enrollment_id}>
-                        <td style={{ fontWeight: 700 }}>{r.class_position ?? "-"}</td>
-                        <td style={{ fontWeight: 700 }}>{r.overall_position ?? "-"}</td>
-                        <td>{r.admission_no}</td>
-                        <td>{r.full_name}</td>
-                        <td>
-                          {r.enrollment_status_display ? (
-                            <span className={`badge ${r.enrollment_status === "ACTIVE" ? "badge-success" : "badge-neutral"}`}>
-                              {r.enrollment_status_display}
-                            </span>
-                          ) : "-"}
-                        </td>
-                        <td>{r.average_marks != null ? `${r.average_marks}%` : "-"}</td>
-                        <td>{r.total_marks != null ? r.total_marks : "-"}</td>
-                        <td>{r.overall_grade || "-"}</td>
-                        <td>{r.average_points ?? "-"}</td>
-                        <td>
-                          {r.has_marks ? (
-                            <span className="badge badge-neutral">{r.remark}</span>
-                          ) : (
-                            <span className="text-muted-soft">{r.remark}</span>
-                          )}
-                        </td>
-                        <td>
-                          <span className={`badge ${feeBadgeClass(r.fee_balance)}`} title={feeLabel(r.fee_balance)}>
-                            {feeLabel(r.fee_balance)}
-                          </span>
-                        </td>
-                        <td>
-                          <button
-                            className="btn btn-sm btn-outline-secondary btn-icon"
-                            title="Print report card"
-                            onClick={() => requestPrint(r)}
-                            disabled={printingReportCard === r.enrollment_id || printingReportCard === "ALL"}
-                          >
-                            {printingReportCard === r.enrollment_id ? (
-                              <span className="spinner-border spinner-border-sm"></span>
+                            {r.has_marks ? (
+                              <span className="badge badge-neutral">{r.remark}</span>
                             ) : (
-                              <i className="bi bi-file-earmark-pdf"></i>
+                              <span className="text-muted-soft">{r.remark}</span>
                             )}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                          </td>
+                          <td>
+                            <span className={`badge ${feeBadgeClass(r.fee_balance)}`} title={feeLabel(r.fee_balance)}>
+                              {feeLabel(r.fee_balance)}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              className="btn btn-sm btn-outline-secondary btn-icon"
+                              title="Print report card"
+                              onClick={() => requestPrint(r)}
+                              disabled={printingReportCard === r.enrollment_id || printingReportCard === "ALL"}
+                            >
+                              {printingReportCard === r.enrollment_id ? (
+                                <span className="spinner-border spinner-border-sm"></span>
+                              ) : (
+                                <i className="bi bi-file-earmark-pdf"></i>
+                              )}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
             )}
           </div>
         )}

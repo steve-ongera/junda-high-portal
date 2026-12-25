@@ -123,8 +123,13 @@ function Guarded({ roles, children }) {
   );
 }
 
+// ADMIN can open every page in these role sections. Teacher, Student and
+// Parent pages stay private to their own role.
+const ADMIN_ACCESSIBLE = ["FINANCE", "PRINCIPAL", "SECRETARY", "DIRECTOR"];
+
 function RoleSection({ role, children }) {
-  return <Guarded roles={[role]}>{children}</Guarded>;
+  const roles = ADMIN_ACCESSIBLE.includes(role) ? [role, "ADMIN"] : [role];
+  return <Guarded roles={roles}>{children}</Guarded>;
 }
 
 // Gate Pass verification (scanning a Fee Update Card's QR, or looking one
@@ -211,6 +216,12 @@ export default function App() {
             <Route path="/admin/parents" element={<RoleSection role="ADMIN"><AdminParents /></RoleSection>} />
             <Route path="/admin/clearance" element={<RoleSection role="ADMIN"><AdminClearance /></RoleSection>} />
             <Route path="/admin/letters" element={<RoleSection role="ADMIN"><AdminLetters /></RoleSection>} />
+
+            {/* ADMIN finance tools (same pages Finance and Director use) */}
+            <Route path="/admin/invoices" element={<RoleSection role="ADMIN"><FinanceInvoices /></RoleSection>} />
+            <Route path="/admin/payments" element={<RoleSection role="ADMIN"><FinancePayments /></RoleSection>} />
+            <Route path="/admin/all-payments" element={<RoleSection role="ADMIN"><DirectorPayments /></RoleSection>} />
+            <Route path="/admin/verify-receipt" element={<RoleSection role="ADMIN"><FinanceVerifyReceipt /></RoleSection>} />
 
             {/* ADMIN finance reports */}
             <Route path="/admin/finance-reports/collections" element={<RoleSection role="ADMIN"><AdminFinanceCollections /></RoleSection>} />
@@ -329,7 +340,7 @@ export default function App() {
 
             {/* FINANCE */}
             <Route path="/finance" element={<RoleSection role="FINANCE"><FinanceDashboard /></RoleSection>} />
-            <Route path="/finance/structures" element={<Guarded roles={["FINANCE", "SECRETARY"]}><FinanceStructures /></Guarded>} />
+            <Route path="/finance/structures" element={<Guarded roles={["FINANCE", "SECRETARY", "ADMIN"]}><FinanceStructures /></Guarded>} />
             <Route path="/finance/invoices" element={<RoleSection role="FINANCE"><FinanceInvoices /></RoleSection>} />
             <Route path="/finance/payments" element={<RoleSection role="FINANCE"><FinancePayments /></RoleSection>} />
             <Route path="/finance/expenses" element={<RoleSection role="FINANCE"><FinanceExpenses /></RoleSection>} />
