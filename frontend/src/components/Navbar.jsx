@@ -1,6 +1,6 @@
 // components/Navbar.jsx
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import { useFullscreen } from "../hooks/useFullscreen";
 import { notificationApi, messagingApi } from "../services/api";
@@ -8,6 +8,9 @@ import { NAV_BY_ROLE } from "../config/navigation";
 
 const ROLE_LABELS = {
   ADMIN: "Administrator",
+  DIRECTOR: "Director",
+  PRINCIPAL: "Principal",
+  SECRETARY: "Secretary",
   TEACHER: "Teacher",
   STUDENT: "Student",
   PARENT: "Parent/Guardian",
@@ -40,6 +43,7 @@ const MAX_SUGGESTIONS = 8;
 export default function Navbar({ onToggleSidebar }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { isFullscreen, toggle: toggleFullscreen } = useFullscreen();
 
   const [openMenu, setOpenMenu] = useState(null); // 'notifications' | 'messages' | 'profile' | null
@@ -48,6 +52,8 @@ export default function Navbar({ onToggleSidebar }) {
   const [activeIndex, setActiveIndex] = useState(-1);
   const containerRef = useRef(null);
   const searchRef = useRef(null);
+  const inputRef = useRef(null);
+  const [searchOpen, setSearchOpen] = useState(false); // phone search bar
 
   const [notifications, setNotifications] = useState([]);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
@@ -98,6 +104,22 @@ export default function Navbar({ onToggleSidebar }) {
       .slice(0, MAX_SUGGESTIONS);
   }, [query, searchablePages]);
 
+  // Breadcrumbs: the longest sidebar link that matches the current URL
+  const homePage = searchablePages[0];
+  const currentPage = searchablePages
+    .filter(
+      (p) =>
+        pathname === p.to ||
+        (p.to.split("/").length > 2 && pathname.startsWith(`${p.to}/`))
+    )
+    .sort((a, b) => b.to.length - a.to.length)[0];
+
+  useEffect(() => {
+    setOpenMenu(null);
+    setShowSuggestions(false);
+    setSearchOpen(false);
+  }, [pathname]);
+
   useEffect(() => {
     setActiveIndex(suggestions.length > 0 ? 0 : -1);
   }, [suggestions]);
@@ -115,6 +137,12 @@ export default function Navbar({ onToggleSidebar }) {
       if (e.key === "Escape") {
         setOpenMenu(null);
         setShowSuggestions(false);
+        setSearchOpen(false);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => inputRef.current?.focus(), 0);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
@@ -130,12 +158,14 @@ export default function Navbar({ onToggleSidebar }) {
     if (menu === "notifications" && openMenu !== "notifications") {
       notificationApi
         .list({ page_size: 8 })
-        .then(({ data }) => setNotifications(data.results ?? data));
+        .then(({ data }) => setNotifications(data.results ?? data))
+        .catch(() => {});
     }
     if (menu === "messages" && openMenu !== "messages") {
       messagingApi
         .conversations()
-        .then(({ data }) => setConversations(data.slice(0, 8)));
+        .then(({ data }) => setConversations((data.results ?? data).slice(0, 8)))
+        .catch(() => {});
     }
   };
 
@@ -161,7 +191,9 @@ export default function Navbar({ onToggleSidebar }) {
     navigate(page.to);
     setQuery("");
     setShowSuggestions(false);
+    setSearchOpen(false);
     setActiveIndex(-1);
+    inputRef.current?.blur();
   };
 
   const handleSearchChange = (e) => {
@@ -192,6 +224,9 @@ export default function Navbar({ onToggleSidebar }) {
     }
   };
 
+  const userInitials =
+    `${user?.first_name?.[0] || ""}${user?.last_name?.[0] || ""}`.toUpperCase();
+
   const handleLogout = () => {
     logout();
     navigate("/login");
@@ -199,25 +234,52 @@ export default function Navbar({ onToggleSidebar }) {
 
   return (
     <header className="app-navbar">
-      <button
-        className="app-navbar__toggle"
-        onClick={onToggleSidebar}
-        aria-label="Toggle menu"
-      >
-        <i className="bi bi-list"></i>
-      </button>
+      <div className="app-navbar__left">
+        <button
+          type="button"
+          className="app-navbar__toggle"
+          onClick={onToggleSidebar}
+          aria-label="Toggle menu"
+        >
+          <i className="bi bi-list"></i>
+        </button>
+
+        <nav className="app-navbar__breadcrumbs" aria-label="Breadcrumb">
+          {homePage && currentPage?.to !== homePage.to && (
+            <span className="app-navbar__crumb">
+              <Link to={homePage.to}>Home</Link>
+            </span>
+          )}
+          {currentPage?.group && (
+            <span className="app-navbar__crumb">
+              <i className="bi bi-chevron-right app-navbar__crumb-sep"></i>
+              <span className="crumb-text">{currentPage.group}</span>
+            </span>
+          )}
+          {currentPage && (
+            <span className="app-navbar__crumb">
+              {currentPage.to !== homePage.to && (
+                <i className="bi bi-chevron-right app-navbar__crumb-sep"></i>
+              )}
+              <span className="crumb-text is-current">{currentPage.label}</span>
+            </span>
+          )}
+        </nav>
+      </div>
 
       <div
         ref={searchRef}
-        style={{ position: "relative", flex: 1, maxWidth: 420 }}
+        className={`app-navbar__search-wrap ${searchOpen ? "is-open" : ""}`}
       >
         <form
           className="app-navbar__search"
           onSubmit={handleSearchSubmit}
           autoComplete="off"
+          role="search"
         >
           <i className="bi bi-search"></i>
           <input
+            ref={inputRef}
             type="text"
             placeholder="Search pages…"
             value={query}
@@ -225,83 +287,30 @@ export default function Navbar({ onToggleSidebar }) {
             onFocus={() => query.trim() && setShowSuggestions(true)}
             onKeyDown={handleSearchKeyDown}
           />
-          <kbd>⌘K</kbd>
+          <kbd>Ctrl K</kbd>
         </form>
 
         {showSuggestions && query.trim() && (
-          <div
-            style={{
-              position: "absolute",
-              top: "calc(100% + 6px)",
-              left: 0,
-              right: 0,
-              background: "var(--surface)",
-              border: "1px solid var(--border-color)",
-              borderRadius: "var(--radius-lg)",
-              boxShadow: "var(--shadow-md)",
-              zIndex: 50,
-              maxHeight: 340,
-              overflowY: "auto",
-            }}
-          >
+          <div className="app-navbar__suggest">
             {suggestions.length === 0 ? (
-              <div className="app-navbar__dropdown-empty">
-                No matching pages.
-              </div>
+              <div className="app-navbar__dropdown-empty">No matching pages.</div>
             ) : (
               suggestions.map((page, idx) => (
                 <div
                   key={page.to}
+                  className={`app-navbar__suggest-item ${
+                    idx === activeIndex ? "is-active" : ""
+                  }`}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => goToPage(page)}
                   onMouseEnter={() => setActiveIndex(idx)}
                   role="button"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "0.5rem 0.75rem",
-                    cursor: "pointer",
-                    background:
-                      idx === activeIndex ? "var(--blue-50)" : "transparent",
-                    transition: "background 0.12s ease",
-                  }}
                 >
-                  <i
-                    className={`bi ${page.icon}`}
-                    style={{
-                      width: 16,
-                      textAlign: "center",
-                      fontSize: "0.85rem",
-                      color:
-                        idx === activeIndex
-                          ? "var(--blue-700)"
-                          : "var(--ink-400)",
-                      flexShrink: 0,
-                    }}
-                  ></i>
-                  <div style={{ minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontWeight: 500,
-                        fontSize: "var(--fs-xs)",
-                        color: "var(--ink-900)",
-                        lineHeight: 1.3,
-                      }}
-                    >
-                      {page.label}
-                    </div>
+                  <i className={`bi ${page.icon}`}></i>
+                  <div className="min-w-0">
+                    <div className="app-navbar__suggest-title">{page.label}</div>
                     {page.group && (
-                      <div
-                        style={{
-                          fontSize: "0.6rem",
-                          color: "var(--ink-400)",
-                          marginTop: "1px",
-                          lineHeight: 1.2,
-                        }}
-                      >
-                        {page.group}
-                      </div>
+                      <div className="app-navbar__suggest-group">{page.group}</div>
                     )}
                   </div>
                 </div>
@@ -311,12 +320,19 @@ export default function Navbar({ onToggleSidebar }) {
         )}
       </div>
 
-      <div className="app-navbar__spacer" />
+      <div ref={containerRef} className="app-navbar__actions">
+        <button
+          type="button"
+          className="app-navbar__icon-btn app-navbar__search-toggle"
+          onClick={() => setSearchOpen((v) => !v)}
+          aria-label="Search pages"
+        >
+          <i className="bi bi-search"></i>
+        </button>
 
-      <div ref={containerRef} className="d-flex align-items-center gap-1">
         {/* Fullscreen toggle */}
         <button
-          className="app-navbar__icon-btn"
+          className="app-navbar__icon-btn app-navbar__fullscreen"
           onClick={toggleFullscreen}
           aria-label={isFullscreen ? "Exit fullscreen" : "Maximize screen"}
           title={isFullscreen ? "Exit fullscreen" : "Maximize screen"}
@@ -494,15 +510,18 @@ export default function Navbar({ onToggleSidebar }) {
           )}
         </div>
 
+        <span className="app-navbar__divider"></span>
+
         {/* Profile */}
         <div className="position-relative">
           <button
+            type="button"
             className="app-navbar__user"
             onClick={() => toggleMenu("profile")}
             aria-expanded={openMenu === "profile"}
           >
             <span className="app-navbar__avatar">
-              <i className="bi bi-person-circle"></i>
+              {userInitials || <i className="bi bi-person"></i>}
             </span>
             <span className="app-navbar__user-info">
               <strong>
@@ -514,17 +533,27 @@ export default function Navbar({ onToggleSidebar }) {
           </button>
 
           {openMenu === "profile" && (
-            <div className="app-navbar__dropdown app-navbar__dropdown--profile">
+            <div className="app-navbar__dropdown" style={{ width: "15rem" }}>
               <div className="app-navbar__profile-menu">
-                <li>
-                  <button
-                    className="dropdown-item"
-                    onClick={() => navigate("/profile")}
-                  >
-                    <i className="bi bi-person me-2"></i>My profile
-                  </button>
-                </li>
+                <div className="app-navbar__profile-menu-head">
+                  <strong>
+                    {user?.first_name} {user?.last_name}
+                  </strong>
+                  <small>{ROLE_LABELS[user?.role] || user?.role}</small>
+                </div>
+                <div className="app-navbar__profile-menu-divider" />
                 <button
+                  type="button"
+                  className="app-navbar__profile-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    navigate("/profile");
+                  }}
+                >
+                  <i className="bi bi-person"></i>My profile
+                </button>
+                <button
+                  type="button"
                   className="app-navbar__profile-menu-item"
                   onClick={() => {
                     setOpenMenu(null);
@@ -535,6 +564,7 @@ export default function Navbar({ onToggleSidebar }) {
                 </button>
                 <div className="app-navbar__profile-menu-divider" />
                 <button
+                  type="button"
                   className="app-navbar__profile-menu-item app-navbar__profile-menu-item--danger"
                   onClick={handleLogout}
                 >
