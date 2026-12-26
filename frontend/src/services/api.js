@@ -211,6 +211,13 @@ export const studentsApi = {
     }),
 };
 
+// Full record shown in the Student Details window
+export const studentRecordApi = {
+  overview: (id) => api.get(`/students/${id}/overview/`),
+  fees: (id) => api.get(`/students/${id}/fees/`),
+  academics: (id) => api.get(`/students/${id}/academics/`),
+};
+
 export const subjectGroupsApi = {
   list: (params) => api.get("/subject-groups/", { params }),
   create: (payload) => api.post("/subject-groups/", payload),

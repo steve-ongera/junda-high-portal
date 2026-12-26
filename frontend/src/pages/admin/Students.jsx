@@ -4,6 +4,7 @@ import Breadcrumb from "../../components/Breadcrumb";
 import TableSkeleton from "../../components/TableSkeleton";
 import Pagination from "../../components/Pagination";
 import Modal from "../../components/Modal";
+import StudentProfileModal from "../../components/StudentProfileModal";
 
 // Red asterisk shown next to every required field label.
 const Req = () => <span className="text-danger" style={{ color: "red" }}> *</span>;
@@ -28,16 +29,14 @@ const emptyEditForm = {
 
 const emptyFilters = {
   gender: "", curriculum_type: "", status: "",
-  academic_year: "", grade_level: "", classroom_id: "",
+  grade_level: "", stream: "",
 };
 
 export default function AdminStudents() {
   const [students, setStudents] = useState([]);
   const [totalItems, setTotalItems] = useState(0);
 
-  // Full, unfiltered classroom list — used to build the Academic Year /
-  // Grade / Classroom filter dropdowns (needs to see every year, every
-  // curriculum, not just a first page of results).
+  // All classrooms: used by the Class / Stream filters and the forms.
   const [allClassrooms, setAllClassrooms] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -70,10 +69,9 @@ export default function AdminStudents() {
   const [addForm, setAddForm] = useState(emptyAddForm);
   const [addSaving, setAddSaving] = useState(false);
 
-  // ---- View modal ----
-  const [showViewModal, setShowViewModal] = useState(false);
-  const [viewStudent, setViewStudent] = useState(null);
-  const [viewLoading, setViewLoading] = useState(false);
+  // ---- View window ----
+  const [viewId, setViewId] = useState(null);
+  const closeView = useCallback(() => setViewId(null), []);
 
   // ---- Edit modal ----
   const [showEditModal, setShowEditModal] = useState(false);
@@ -105,12 +103,9 @@ export default function AdminStudents() {
       if (filters.gender) params.gender = filters.gender;
       if (filters.curriculum_type) params.curriculum_type = filters.curriculum_type;
       if (filters.status) params.is_active = filters.status === "active";
-      // These three filter on the student's CURRENT enrollment/classroom.
-      // Requires the backend StudentViewSet to support filtering by the
-      // related classroom's academic year, grade level, and id.
-      if (filters.academic_year) params.current_enrollment__classroom__academic_year__year = filters.academic_year;
-      if (filters.grade_level) params.current_enrollment__classroom__grade_level = filters.grade_level;
-      if (filters.classroom_id) params.current_enrollment__classroom = filters.classroom_id;
+      // Both filter on the student's class in the current academic year.
+      if (filters.grade_level) params.grade_level = filters.grade_level;
+      if (filters.stream) params.stream = filters.stream;
 
       const { data } = await studentsApi.list(params);
       if (Array.isArray(data)) {
@@ -149,42 +144,26 @@ export default function AdminStudents() {
     [allClassrooms]
   );
 
-  // Distinct academic years, newest first, for the filter dropdown.
-  // Uses academic_year_year (the actual year integer from the serializer),
-  // not academic_year (the AcademicYear FK id) — the two are different
-  // fields and mixing them up silently breaks the year filter/options.
-  const academicYearOptions = useMemo(() => {
-    const years = [...new Set(allClassrooms.map((c) => c.academic_year_year))];
-    return years.sort((a, b) => b - a);
-  }, [allClassrooms]);
+  // Class (Form 3, Grade 10...) options from the current year's classrooms.
+  const gradeLevelOptions = useMemo(
+    () => [...new Map(admitClassrooms.map((c) => [c.grade_level, c.grade_level_name])).entries()],
+    [admitClassrooms]
+  );
 
-  // Distinct grade levels for the filter dropdown, scoped to the selected
-  // academic year (if any) so the list doesn't show grades that don't
-  // exist in that year.
-  const gradeLevelOptions = useMemo(() => {
-    const pool = filters.academic_year
-      ? allClassrooms.filter((c) => String(c.academic_year_year) === String(filters.academic_year))
-      : allClassrooms;
-    const seen = new Map();
-    pool.forEach((c) => seen.set(c.grade_level, c.grade_level_name));
-    return [...seen.entries()]; // [ [id, name], ... ]
-  }, [allClassrooms, filters.academic_year]);
-
-  // Classrooms for the filter dropdown, scoped to selected year + grade.
-  const classroomOptions = useMemo(() => {
-    return allClassrooms.filter((c) => {
-      if (filters.academic_year && String(c.academic_year_year) !== String(filters.academic_year)) return false;
-      if (filters.grade_level && String(c.grade_level) !== String(filters.grade_level)) return false;
-      return true;
-    });
-  }, [allClassrooms, filters.academic_year, filters.grade_level]);
+  // Streams (Red, Blue...), limited to the chosen class if there is one.
+  const streamOptions = useMemo(() => {
+    const pool = filters.grade_level
+      ? admitClassrooms.filter((c) => String(c.grade_level) === String(filters.grade_level))
+      : admitClassrooms;
+    return [...new Map(pool.map((c) => [c.stream, c.stream_name])).entries()];
+  }, [admitClassrooms, filters.grade_level]);
 
   const totalPages = Math.max(1, Math.ceil(totalItems / itemsPerPage));
   const startIndex = (currentPage - 1) * itemsPerPage;
   const endIndex = startIndex + students.length;
   const hasActiveFilters = !!(
     searchInput || filters.gender || filters.curriculum_type || filters.status ||
-    filters.academic_year || filters.grade_level || filters.classroom_id
+    filters.grade_level || filters.stream
   );
 
   const handlePageChange = (page) => {
@@ -200,19 +179,8 @@ export default function AdminStudents() {
   };
 
   const updateFilter = (patch) => {
-    // Changing academic_year or grade_level invalidates a more specific
-    // downstream selection (grade/classroom), so clear those to avoid an
-    // impossible combination silently returning zero results.
-    setFilters((prev) => {
-      const next = { ...prev, ...patch };
-      if ("academic_year" in patch) {
-        next.grade_level = "";
-        next.classroom_id = "";
-      } else if ("grade_level" in patch) {
-        next.classroom_id = "";
-      }
-      return next;
-    });
+    // Changing the class clears the stream, which may not exist in the new one.
+    setFilters((prev) => ({ ...prev, ...patch, ...("grade_level" in patch ? { stream: "" } : {}) }));
     setCurrentPage(1);
   };
 
@@ -252,23 +220,6 @@ export default function AdminStudents() {
       setMessageType("danger");
     } finally {
       setAddSaving(false);
-    }
-  };
-
-  // ---------------- VIEW ----------------
-  const openView = async (student) => {
-    setShowViewModal(true);
-    setViewLoading(true);
-    setViewStudent(null);
-    try {
-      const { data } = await studentsApi.detail(student.id);
-      setViewStudent(data);
-    } catch (err) {
-      setMessage("Could not load student details.");
-      setMessageType("danger");
-      setShowViewModal(false);
-    } finally {
-      setViewLoading(false);
     }
   };
 
@@ -450,37 +401,26 @@ export default function AdminStudents() {
             </select>
             <select
               className="form-select"
-              value={filters.academic_year}
-              onChange={(e) => updateFilter({ academic_year: e.target.value })}
-              style={{ width: "auto", minWidth: "100px" }}
-            >
-              <option value="">Year</option>
-              {academicYearOptions.map((year) => (
-                <option key={year} value={year}>{year}</option>
-              ))}
-            </select>
-            <select
-              className="form-select"
               value={filters.grade_level}
               onChange={(e) => updateFilter({ grade_level: e.target.value })}
               style={{ width: "auto", minWidth: "110px" }}
+              aria-label="Class"
             >
-              <option value="">Grade</option>
+              <option value="">All classes</option>
               {gradeLevelOptions.map(([id, name]) => (
                 <option key={id} value={id}>{name}</option>
               ))}
             </select>
             <select
               className="form-select"
-              value={filters.classroom_id}
-              onChange={(e) => updateFilter({ classroom_id: e.target.value })}
+              value={filters.stream}
+              onChange={(e) => updateFilter({ stream: e.target.value })}
               style={{ width: "auto", minWidth: "110px" }}
+              aria-label="Stream"
             >
-              <option value="">Class</option>
-              {classroomOptions.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.grade_level_name} {c.stream_name}
-                </option>
+              <option value="">All streams</option>
+              {streamOptions.map(([id, name]) => (
+                <option key={id} value={id}>{name}</option>
               ))}
             </select>
             {hasActiveFilters && (
@@ -516,22 +456,16 @@ export default function AdminStudents() {
                   <button onClick={() => updateFilter({ status: "" })}><i className="bi bi-x"></i></button>
                 </span>
               )}
-              {filters.academic_year && (
-                <span className="filter-chip">
-                  Year: {filters.academic_year}
-                  <button onClick={() => updateFilter({ academic_year: "" })}><i className="bi bi-x"></i></button>
-                </span>
-              )}
               {filters.grade_level && (
                 <span className="filter-chip">
-                  Grade: {gradeLevelOptions.find(([id]) => String(id) === String(filters.grade_level))?.[1]}
+                  Class: {gradeLevelOptions.find(([id]) => String(id) === String(filters.grade_level))?.[1]}
                   <button onClick={() => updateFilter({ grade_level: "" })}><i className="bi bi-x"></i></button>
                 </span>
               )}
-              {filters.classroom_id && (
+              {filters.stream && (
                 <span className="filter-chip">
-                  Class: {classroomOptions.find((c) => String(c.id) === String(filters.classroom_id))?.stream_name}
-                  <button onClick={() => updateFilter({ classroom_id: "" })}><i className="bi bi-x"></i></button>
+                  Stream: {streamOptions.find(([id]) => String(id) === String(filters.stream))?.[1]}
+                  <button onClick={() => updateFilter({ stream: "" })}><i className="bi bi-x"></i></button>
                 </span>
               )}
             </div>
@@ -605,7 +539,7 @@ export default function AdminStudents() {
                     </td>
                     <td>
                       <div className="table-actions">
-                        <button className="btn btn-sm btn-outline-primary btn-icon" title="View" onClick={() => openView(s)}>
+                        <button className="btn btn-sm btn-outline-primary btn-icon" title="View" onClick={() => setViewId(s.id)}>
                           <i className="bi bi-eye"></i>
                         </button>
                         {canEditStudents && (
@@ -818,45 +752,13 @@ export default function AdminStudents() {
         </form>
       </Modal>
 
-      {/* ---------------- VIEW MODAL ---------------- */}
-      <Modal show={showViewModal} onClose={() => setShowViewModal(false)} title="Student Details">
-        {viewLoading || !viewStudent ? (
-          <div className="text-center py-4"><span className="spinner-border spinner-border-sm me-2"></span>Loading...</div>
-        ) : (
-          <div>
-            <h6 className="mb-3" style={{ fontWeight: 700 }}>{viewStudent.full_name}</h6>
-            <div className="row g-2">
-              <div className="col-6"><strong>Admission No:</strong> {viewStudent.admission_no}</div>
-              <div className="col-6"><strong>Username:</strong> {viewStudent.user.username}</div>
-              <div className="col-6"><strong>Email:</strong> {viewStudent.user.email || "-"}</div>
-              <div className="col-6"><strong>Phone:</strong> {viewStudent.user.phone_number || "-"}</div>
-              <div className="col-6"><strong>National ID / Birth No:</strong> {viewStudent.user.national_id || "-"}</div>
-              <div className="col-6"><strong>Gender:</strong> {viewStudent.gender === "M" ? "Male" : "Female"}</div>
-              <div className="col-6"><strong>Date of Birth:</strong> {viewStudent.date_of_birth || "-"}</div>
-              <div className="col-6"><strong>Curriculum:</strong> {viewStudent.curriculum_type}</div>
-              <div className="col-6"><strong>UPI Number:</strong> {viewStudent.upi_number || "-"}</div>
-              {/* current_classroom from StudentProfileDetailSerializer is an
-                  object ({id, label, grade_level_id, academic_year}), not a
-                  string - render .label instead of the object itself. */}
-              <div className="col-6"><strong>Current Class:</strong> {viewStudent.current_classroom?.label || "-"}</div>
-              <div className="col-6"><strong>Date Admitted:</strong> {viewStudent.date_admitted}</div>
-              <div className="col-6"><strong>Status:</strong> {viewStudent.is_active ? "Active" : "Inactive"}</div>
-            </div>
-
-            <h6 className="mt-4" style={{ fontWeight: 700 }}>Parent / Guardian</h6>
-            {viewStudent.guardian ? (
-              <div className="row g-2">
-                <div className="col-6"><strong>Name:</strong> {viewStudent.guardian.name}</div>
-                <div className="col-6"><strong>Relationship:</strong> {viewStudent.guardian.relationship_display}</div>
-                <div className="col-6"><strong>Phone:</strong> {viewStudent.guardian.phone_number}</div>
-                <div className="col-6"><strong>Email:</strong> {viewStudent.guardian.email || "-"}</div>
-              </div>
-            ) : (
-              <p className="text-muted-soft" style={{ fontSize: "var(--fs-sm)" }}>No guardian linked.</p>
-            )}
-          </div>
-        )}
-      </Modal>
+      {/* ---------------- VIEW WINDOW ---------------- */}
+      <StudentProfileModal
+        show={viewId !== null}
+        studentId={viewId}
+        onClose={closeView}
+        onEdit={canEditStudents ? (id) => { closeView(); openEdit({ id }); } : undefined}
+      />
 
       {/* ---------------- EDIT MODAL ---------------- */}
       <Modal show={showEditModal} onClose={() => setShowEditModal(false)} title="Edit Student & Account" size="lg">
