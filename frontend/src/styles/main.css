@@ -56,10 +56,9 @@
   --sidebar-text: var(--ink-900);
   --sidebar-text-muted: var(--ink-700);
   --sidebar-icon: var(--ink-700);
-  --sidebar-hover-bg: var(--ink-100);
-  --sidebar-active-bg: var(--blue-100);
-  --sidebar-active-text: var(--blue-800);
-  --sidebar-active-bar: var(--blue-600);
+  --sidebar-hover-bg: #f4f4f5;
+  --sidebar-active-bg: #e8e8eb;
+  --sidebar-active-text: var(--ink-900);
   --sidebar-line: #cdd2e3;
 
   --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -489,7 +488,6 @@ textarea:focus-visible,
   background: var(--sidebar-active-bg);
   color: var(--sidebar-active-text);
   font-weight: 700;
-  box-shadow: inset 3px 0 0 var(--sidebar-active-bar);
 }
 
 .app-sidebar__link i {
@@ -500,9 +498,9 @@ textarea:focus-visible,
   color: var(--sidebar-icon);
   transition: color var(--duration-fast) ease;
 }
-.app-sidebar__link:hover i { color: var(--ink-900); }
+.app-sidebar__link:hover i,
 .app-sidebar__link--active i,
-.app-sidebar__link--active:hover i { color: var(--blue-600); }
+.app-sidebar__link--active:hover i { color: var(--ink-900); }
 .app-sidebar__link span { overflow: hidden; text-overflow: ellipsis; }
 
 .app-sidebar__link-badge {
