@@ -2137,7 +2137,7 @@ a.contact-detail-value:hover { color: var(--blue-600); }
 .page-loader { display: flex; align-items: center; justify-content: center; }
 .page-loader--full { position: fixed; inset: 0; background: var(--bg-app); z-index: 2000; }
 .page-loader--inline { width: 100%; min-height: 50vh; }
-.page-loader__ring { width: 2.5rem; height: 2.5rem; border-radius: 50%; border: 3px solid var(--blue-100); border-top-color: var(--blue-600); animation: page-loader-spin 0.8s linear infinite; }
+.page-loader__ring { width: 22px; height: 22px; border-radius: 50%; border: 2px solid #e5e7eb; border-top-color: #6b7280; animation: page-loader-spin 0.7s linear infinite; }
 @keyframes page-loader-spin { to { transform: rotate(360deg); } }
 
 @media (prefers-reduced-motion: reduce) {
