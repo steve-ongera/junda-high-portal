@@ -104,8 +104,8 @@ export default function Login() {
     <div className="login-page">
       <div className="login-card">
         <header className="login-header">
-          <img src={logo} alt="Junda High School Shanzu logo" className="login-logo" />
-          <h1 className="login-title">Junda High School Shanzu</h1>
+          <img src={logo} alt="Junda School Shanzu logo" className="login-logo" />
+          <h1 className="login-title">Junda  School Shanzu</h1>
           <p className="login-portal">Masomo Portal</p>
           <p className="login-card__subtitle">
             {step === "credentials"

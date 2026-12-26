@@ -10,7 +10,7 @@ const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem("access_token");
+  const token = localStorage.getItem("access_token"); 
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -152,6 +152,9 @@ export const academicsApi = {
 
   promotionPreview: (classroomId) => api.get(`/classrooms/${classroomId}/promotion_preview/`),
   bulkPromoteClassroom: (classroomId, payload) => api.post(`/classrooms/${classroomId}/bulk_promote/`, payload),
+
+  promoteAllPreview: (params) => api.get("/classrooms/promote_all_preview/", { params }),
+  promoteAll: (payload) => api.post("/classrooms/promote_all/", payload),
 
   subjects: (params) => api.get("/subjects/", { params }),
   createSubject: (payload) => api.post("/subjects/", payload),

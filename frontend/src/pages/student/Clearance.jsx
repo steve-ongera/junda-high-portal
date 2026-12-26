@@ -306,7 +306,7 @@ export default function StudentClearance() {
               </p>
               {app.student_remarks && (
                 <p className="mb-0" style={{ fontSize: "var(--fs-sm)", color: "var(--ink-600)" }}>
-                  <strong>Your note:</strong> {app.student_remarks}
+                  <strong>Phone number  :</strong> {app.student_remarks}
                 </p>
               )}
             </div>
@@ -410,7 +410,7 @@ export default function StudentClearance() {
 
                   <form onSubmit={apply}>
                     <div className="mb-3">
-                      <label className="form-label">Note for the administration (optional)</label>
+                      <label className="form-label">Phone Number (optional)</label>
                       <textarea
                         className="form-control"
                         rows={3}

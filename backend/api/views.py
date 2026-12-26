@@ -31,6 +31,7 @@ from . import models, serializers, services, utils, payment_methods
 
 # Local
 from . import models, serializers, services, utils
+from . import promotion
 
 logger = logging.getLogger(__name__)
 
@@ -661,7 +662,6 @@ RANKABLE_ENROLLMENT_STATUSES = (
     models.Enrollment.Status.REPEATED,
 )
 
-
 class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet):
     """Deleting a classroom is guarded: requires IsSuperAdmin on top of ReadOnlyOrAdmin (see utils.py)."""
 
@@ -679,8 +679,9 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
 
     def create(self, request, *args, **kwargs):
         school = models.School.objects.first()
-        academic_year_id = request.data.get("academic_year")
-        current_count = models.ClassRoom.objects.filter(academic_year_id=academic_year_id).count()
+        current_count = models.ClassRoom.objects.filter(
+            academic_year_id=request.data.get("academic_year")
+        ).count()
         try:
             services.check_license_limit(school, "classrooms_per_year", current_count)
         except services.LicenseLimitExceeded as exc:
@@ -688,13 +689,7 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         return super().create(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
-        """
-        Blocks deleting a classroom that still has active students in it -
-        deleting would cascade and wipe their Enrollment (and everything
-        FK'd to it: results, invoices) rather than just removing an empty
-        classroom shell. Runs after the IsSuperAdmin permission check from
-        BlockDestructiveDeleteMixin, on top of it, not instead of it.
-        """
+        """Never delete a classroom that still has active students."""
         instance = self.get_object()
         if instance.enrollments.filter(status=models.Enrollment.Status.ACTIVE).exists():
             return Response(
@@ -705,35 +700,15 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
 
     @action(detail=False, methods=["get"], url_path="all", permission_classes=[utils.ReadOnlyOrAdmin])
     def all(self, request):
-        """
-        GET /classrooms/all/
-        Unpaginated classroom list, for dropdowns/pickers (promotions,
-        timetable setup, bulk actions, etc). The default /classrooms/
-        list stays paginated (page_size=12) for the admin Classes page -
-        this exists so a picker never silently truncates to a partial
-        page. Still respects the same filters/search as the main list.
-        """
+        """Unpaginated list for dropdowns."""
         qs = self.filter_queryset(self.get_queryset())
         return Response(serializers.ClassRoomSerializer(qs, many=True).data)
 
     @action(detail=True, methods=["get"], url_path="students")
     def students(self, request, pk=None):
-        """
-        Full roster for this classroom, across EVERY enrollment status -
-        not just ACTIVE.
-
-        Once a class is bulk-promoted (or a student is promoted, graduated,
-        transferred, or dropped individually), their Enrollment row for
-        THIS classroom flips to PROMOTED/GRADUATED/TRANSFERRED_OUT/DROPPED
-        - it is never deleted. This always returns every student who was
-        ever enrolled in this specific classroom, tagged with what became
-        of them, instead of hiding them once they've moved on.
-        """
+        """Full roster, across every enrollment status."""
         classroom = self.get_object()
-        enrollments = (
-            classroom.enrollments.select_related("student__user")
-            .order_by("student__user__first_name")
-        )
+        enrollments = classroom.enrollments.select_related("student__user").order_by("student__user__first_name")
         students = []
         for e in enrollments:
             row = serializers.ClassroomStudentSerializer(e.student).data
@@ -744,18 +719,6 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
 
     @action(detail=False, methods=["post"], url_path="bulk_create")
     def bulk_create(self, request):
-        """
-        POST /classrooms/bulk_create/
-        body: { academic_year, grade_level_ids: [...], stream_ids: [...] }
-
-        Enforces the license's classrooms_per_year limit BEFORE writing
-        anything. Only combos that don't already exist for this academic
-        year count against the limit - services.bulk_create_classrooms()
-        skips existing (grade_level, stream, academic_year) rows rather
-        than erroring, so re-running this with an overlapping selection
-        must not be double-charged against the limit for rows it will
-        just skip.
-        """
         serializer = serializers.BulkCreateClassroomsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -763,20 +726,15 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         grade_levels = serializer.validated_data["grade_level_ids"]
         streams = serializer.validated_data["stream_ids"]
 
-        existing_combo_count = models.ClassRoom.objects.filter(
-            academic_year=academic_year,
-            grade_level__in=grade_levels,
-            stream__in=streams,
+        existing = models.ClassRoom.objects.filter(
+            academic_year=academic_year, grade_level__in=grade_levels, stream__in=streams
         ).count()
-        requested_combo_count = len(set(grade_levels)) * len(set(streams))
-        new_combo_count = max(requested_combo_count - existing_combo_count, 0)
+        new_count = max(len(set(grade_levels)) * len(set(streams)) - existing, 0)
 
         school = models.School.objects.first()
         current_count = models.ClassRoom.objects.filter(academic_year=academic_year).count()
         try:
-            services.check_license_limit(
-                school, "classrooms_per_year", current_count, increment=new_combo_count
-            )
+            services.check_license_limit(school, "classrooms_per_year", current_count, increment=new_count)
         except services.LicenseLimitExceeded as exc:
             return Response({"detail": str(exc)}, status=403)
 
@@ -794,87 +752,13 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
     def results(self, request, pk=None):
         """
         GET /classrooms/{id}/results/?term=<id>&exam=<id>&include_left=1
-
-        Ranked results for the cohort that sat in this classroom, for one
-        term: overall average/position, per-subject average %, grade
-        letter and points, overall grade/points, enrollment status, the
-        student's live fee balance, and a signed verification_token used
-        to generate this student's report-card QR code on demand.
-
-        AVERAGE: a student's average is the sum of their subject % divided
-        by the number of subjects they are EXPECTED to take
-        (services.get_expected_subject_counts - never fewer than
-        services.MIN_RANKING_SUBJECTS), NOT by the number of subjects that
-        have marks. A student who sat only 1-4 subjects therefore can no
-        longer top the class or the grade. Applies to BOTH the class
-        position and the grade-wide overall position, and matches the
-        Rankings page, the report card and the QR verification page.
-
-        TWO POSITIONS PER STUDENT:
-          - class_position   : rank inside THIS classroom (this stream).
-          - overall_position : rank across EVERY stream of this grade in
-                               this academic year (e.g. Form 3 Red + Blue +
-                               Green for 2026). Same scoring, same tie rule
-                               (ties share a rank, then admission number),
-                               and it follows the same `exam` filter, so it
-                               always matches the class ranking's scope.
-        The response also carries class_size and overall_size.
-
-        ACCESS: Admin/Finance/superuser see any classroom. A Teacher may
-        only view a classroom they are the class_teacher of - subject
-        allocation (TeacherSubjectAllocation) does NOT grant access here;
-        that's a separate thing from being the class teacher.
-
-        Enrollment scope: see RANKABLE_ENROLLMENT_STATUSES above. A student
-        promoted out of Grade 9 Blue (2026) into Grade 10 Blue (2027) still
-        appears in Grade 9 Blue's 2026 ranking with their 2026 marks.
-        Pass include_left=1 to also append TRANSFERRED_OUT / DROPPED
-        students, unranked (class_position = None).
-
-        Omit `exam` to combine every exam in the term. Pass
-        `exam=<Exam id>` to scope subjects/averages/ranking/remarks to
-        that one exam.
-
-        Students with marks are ranked by average % (ties share a rank,
-        broken by admission number). Students with no marks follow,
-        ordered by admission number.
-
-        Subjects are the union of what the grade officially offers
-        (GradeSubject) and anything that actually has marks in scope.
-
-        GRADING: services.grade_for_percentage() is called with the TERM
-        being viewed, so each exam is graded with the scale that was in
-        force for its own term (Exam Officer scheme first, then the
-        school's own GradingScale, then a standard 12-point scale). A new
-        scale therefore only affects results from its start term onward.
-        `grading_scale` in the response is the scale actually used, so the
-        report card can print it.
-
-        FEE BALANCE: services.get_ledger_totals_bulk - opening balance
-        (earliest invoice's brought_forward) + each invoice's own term
-        charge - everything paid. Positive = owes, negative = prepaid
-        credit, 0 = cleared, None = no invoice ever raised. Identical to
-        services.get_outstanding_balance, the student portal and the
-        Student Balances report.
-
-        VERIFICATION: each row carries `verification_token` - a signed,
-        stateless token (services.generate_report_card_token) encoding
-        (enrollment_id, term_id, exam_id). Scanning the QR hits the
-        PUBLIC GET /report-cards/verify/<token>/ endpoint, which
-        recomputes the result live rather than trusting a stored
-        snapshot.
+        Ranked results. Average = sum of subject % / EXPECTED subject count.
+        class_position is within the stream, overall_position across the grade.
         """
         classroom = self.get_object()
 
-        # A Teacher only gets to see rankings for a classroom they are
-        # actually the class teacher of, in ANY academic year (current or
-        # past) - being allocated to teach a SUBJECT in this classroom
-        # (TeacherSubjectAllocation) is a separate role and does not grant
-        # access here. Admin/Finance/superuser bypass this check entirely.
         if request.user.role == models.User.Role.TEACHER and classroom.class_teacher_id != request.user.id:
-            return Response(
-                {"detail": "You are not the class teacher for this classroom."}, status=403
-            )
+            return Response({"detail": "You are not the class teacher for this classroom."}, status=403)
 
         term_id = request.query_params.get("term")
         term = (
@@ -882,9 +766,7 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
             else models.Term.objects.filter(is_current=True).first()
         )
         if not term:
-            return Response(
-                {"detail": "No term specified and no current term is configured."}, status=400
-            )
+            return Response({"detail": "No term specified and no current term is configured."}, status=400)
 
         available_exams = models.Exam.objects.filter(
             term=term, grade_level=classroom.grade_level
@@ -920,14 +802,9 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
             else classroom.enrollments.none()
         )
 
-        # ---- fee balances: ONE ledger query for the whole class ----
-        # Uses the same ledger as the student portal and finance pages:
-        # balance = opening balance + term charges - payments.
         student_ids = [e.student_id for e in enrollments] + [e.student_id for e in left_enrollments]
         ledger = services.get_ledger_totals_bulk(student_ids)
 
-        # NEW: how many subjects each student is expected to be ranked over
-        # (never fewer than services.MIN_RANKING_SUBJECTS).
         expected_for = services.get_expected_subject_counts(
             classroom.grade_level,
             [e.id for e in enrollments] + [e.id for e in left_enrollments],
@@ -937,11 +814,9 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
             t = ledger.get(student_id)
             if not t:
                 return {"fee_total_charged": None, "fee_total_paid": None, "fee_balance": None}
-            charged = float(t["opening"] + t["charged"])
-            paid = float(t["paid"])
             return {
-                "fee_total_charged": round(charged, 2),
-                "fee_total_paid": round(paid, 2),
+                "fee_total_charged": round(float(t["opening"] + t["charged"]), 2),
+                "fee_total_paid": round(float(t["paid"]), 2),
                 "fee_balance": round(float(t["balance"]), 2),
             }
 
@@ -972,25 +847,19 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
             return "Needs Improvement"
 
         def score_enrollment(enrollment):
-            subject_marks = []
-            pct_values = []
-            points_values = []
+            subject_marks, pct_values, points_values = [], [], []
             for subject in subjects:
                 qs = result_filter(enrollment=enrollment, subject=subject)
                 if qs.exists():
-                    total_pct = sum(
-                        float(r.marks_obtained) / float(r.max_marks) * 100 for r in qs
-                    )
+                    total_pct = sum(float(r.marks_obtained) / float(r.max_marks) * 100 for r in qs)
                     avg_pct = services.round_mark(total_pct / qs.count())
                     grade = services.grade_for_percentage(
                         classroom.grade_level.curriculum_type, Decimal(str(avg_pct)), subject,
                         grade_level=classroom.grade_level, term=term,
                     )
                     subject_marks.append({
-                        "subject": subject.name,
-                        "average": avg_pct,
-                        "grade": grade.grade_letter,
-                        "points": float(grade.points),
+                        "subject": subject.name, "average": avg_pct,
+                        "grade": grade.grade_letter, "points": float(grade.points),
                     })
                     pct_values.append(avg_pct)
                     points_values.append(float(grade.points))
@@ -1000,7 +869,6 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
                     })
 
             has_marks = len(pct_values) > 0
-            # CHANGED: divide by expected subjects (min 7), not by subjects-with-marks.
             expected = expected_for(enrollment.id, len(pct_values)) if has_marks else 0
             average = services.round_mark(sum(pct_values) / expected) if has_marks else None
             overall_grade = (
@@ -1018,17 +886,12 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
                 "subjects": subject_marks,
                 "overall_grade": overall_grade.grade_letter if overall_grade else None,
                 "total_points": round(sum(points_values), 1) if points_values else None,
-                # CHANGED: points averaged over expected subjects too.
                 "average_points": round(sum(points_values) / expected, 2) if points_values else None,
-                "subjects_scored": len(pct_values),   # NEW
-                "subjects_expected": expected,        # NEW
+                "subjects_scored": len(pct_values),
+                "subjects_expected": expected,
             }
 
-        # ---- grade-wide ("overall") ranking: every stream of this grade, same academic year ----
-        # Same maths as the class ranking (per-subject average %, then the
-        # sum of those divided by the EXPECTED subject count) and the same
-        # exam/term filter, but pooled across all streams. Uses ONE query
-        # for the whole grade.
+        # ---- grade-wide ranking: every stream of this grade, same year ----
         grade_enrollments = list(
             models.Enrollment.objects.filter(
                 classroom__grade_level=classroom.grade_level,
@@ -1039,7 +902,6 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         admission_by_enrollment = {e.id: e.student.admission_no for e in grade_enrollments}
         ranked_subject_ids = {s.id for s in subjects}
 
-        # enrollment_id -> subject_id -> [percentages]
         grade_pcts = defaultdict(lambda: defaultdict(list))
         for enr_id, subj_id, marks, max_m in result_filter(
             enrollment_id__in=list(admission_by_enrollment),
@@ -1047,7 +909,6 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         ).values_list("enrollment_id", "subject_id", "marks_obtained", "max_marks"):
             grade_pcts[enr_id][subj_id].append(float(marks) / float(max_m) * 100)
 
-        # NEW: expected subjects across the whole grade (all streams).
         grade_expected_for = services.get_expected_subject_counts(
             classroom.grade_level, list(admission_by_enrollment)
         )
@@ -1055,7 +916,6 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         overall_avgs = {}
         for enr_id, by_subject in grade_pcts.items():
             subject_avgs = [round(sum(v) / len(v), 1) for v in by_subject.values()]
-            # CHANGED: divide by expected subjects (min 7), not by subjects-with-marks.
             overall_avgs[enr_id] = round(
                 sum(subject_avgs) / grade_expected_for(enr_id, len(subject_avgs)), 1
             )
@@ -1087,8 +947,8 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
                 "overall_grade": row["overall_grade"],
                 "total_points": row["total_points"],
                 "average_points": row["average_points"],
-                "subjects_scored": row["subjects_scored"],        # NEW
-                "subjects_expected": row["subjects_expected"],    # NEW
+                "subjects_scored": row["subjects_scored"],
+                "subjects_expected": row["subjects_expected"],
                 "remark": remark_for(row["average"]),
                 "subjects": row["subjects"],
                 "has_marks": row["has_marks"],
@@ -1100,7 +960,6 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
             return payload
 
         scored = [score_enrollment(e) for e in enrollments]
-
         with_marks = sorted(
             (s for s in scored if s["has_marks"]),
             key=lambda s: (-s["average"], s["enrollment"].student.admission_no),
@@ -1140,28 +999,14 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
             ),
             "results": results_payload,
             "available_exams": [
-                {
-                    "id": ex.id,
-                    "name": ex.name,
-                    "exam_type_name": ex.exam_type.name,
-                    "is_published": ex.is_published,
-                }
+                {"id": ex.id, "name": ex.name, "exam_type_name": ex.exam_type.name,
+                 "is_published": ex.is_published}
                 for ex in available_exams
             ],
         })
 
     @action(detail=True, methods=["get"], url_path="promotion_preview", permission_classes=[utils.IsAdminOrSecretary])
     def promotion_preview(self, request, pk=None):
-        """
-        GET /classrooms/{id}/promotion_preview/
-        Resolves what this classroom would promote INTO and returns every
-        active student in it, unpaginated. Returns already_promoted
-        instead if a ClassroomPromotion record already exists. Works the
-        same for CBC and legacy 8-4-4 - see services.resolve_next_classroom_target.
-
-        Permission widened from IsAdmin to IsAdminOrSecretary so the
-        front-office Secretary role can review/prepare promotions.
-        """
         classroom = self.get_object()
 
         existing = models.ClassroomPromotion.objects.select_related("target_classroom", "promoted_by").filter(
@@ -1225,12 +1070,6 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
 
     @action(detail=True, methods=["post"], url_path="bulk_promote", permission_classes=[utils.IsAdminOrSecretary])
     def bulk_promote(self, request, pk=None):
-        """
-        POST /classrooms/{id}/bulk_promote/  body: { force?: bool }
-
-        Permission widened from IsAdmin to IsAdminOrSecretary so the
-        front-office Secretary role can carry out bulk promotions.
-        """
         classroom = self.get_object()
         force = bool(request.data.get("force", False))
         try:
@@ -1239,18 +1078,37 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
             return Response({"detail": str(exc)}, status=400)
         return Response(result)
 
-    @action(
-        detail=True, methods=["get"], url_path="exam_spreadsheet",
-        permission_classes=[utils.IsAdminSecretaryOrClassTeacher],
-    )
-    def exam_spreadsheet(self, request, pk=None):
-        """
-        GET /classrooms/{id}/exam_spreadsheet/?exam=<Exam id>
+    # ---- whole-school promotion (logic lives in promotion.py) ----
+    @action(detail=False, methods=["get"], url_path="promote_all_preview",
+            permission_classes=[utils.IsAdminOrSecretary])
+    def promote_all_preview(self, request):
+        try:
+            data = promotion.preview_promotion(
+                int(request.query_params.get("from_year", "")),
+                request.query_params.get("curriculum", ""),
+                request.query_params.get("force") in ("1", "true", "True"),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(data)
 
-        Access: Admin / Principal / Secretary (any classroom), or a
-        Teacher who is the class_teacher of THIS classroom. The
-        object-level check runs inside self.get_object().
-        """
+    @action(detail=False, methods=["post"], url_path="promote_all",
+            permission_classes=[utils.IsAdminOrSecretary])
+    def promote_all(self, request):
+        try:
+            data = promotion.promote_all(
+                int(request.data.get("from_year") or 0),
+                request.data.get("curriculum") or "",
+                force=bool(request.data.get("force", False)),
+                promoted_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(data)
+
+    @action(detail=True, methods=["get"], url_path="exam_spreadsheet",
+            permission_classes=[utils.IsAdminSecretaryOrClassTeacher])
+    def exam_spreadsheet(self, request, pk=None):
         classroom = self.get_object()
         exam_id = request.query_params.get("exam")
         if not exam_id:
@@ -1258,22 +1116,55 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         exam = generics.get_object_or_404(models.Exam, pk=exam_id)
         return Response(services.get_admin_exam_spreadsheet(classroom, exam))
 
-    @action(
-        detail=True, methods=["post"], url_path="save_exam_spreadsheet",
-        permission_classes=[utils.IsAdminSecretaryOrClassTeacher],
-    )
+    @action(detail=True, methods=["post"], url_path="save_exam_spreadsheet",
+            permission_classes=[utils.IsAdminSecretaryOrClassTeacher])
     def save_exam_spreadsheet(self, request, pk=None):
-        """
-        POST /classrooms/{id}/save_exam_spreadsheet/  body: { exam_id, entries: [...] }
-
-        Same access rules as exam_spreadsheet above.
-        """
-        self.get_object()  # 404s if missing; 403s if a teacher isn't this class's teacher
+        self.get_object()  # 404 if missing, 403 if not this class's teacher
         exam = generics.get_object_or_404(models.Exam, pk=request.data.get("exam_id"))
-        entries = request.data.get("entries", [])
-        result = services.save_admin_exam_spreadsheet(exam, entries, request.user)
+        result = services.save_admin_exam_spreadsheet(exam, request.data.get("entries", []), request.user)
         return Response(result, status=200 if not result["errors"] else 207)
 
+    # ---- paper setup: class teacher, allocated subject teacher or office ----
+    def _paper_access(self, request):
+        classroom = self.get_object()
+        subject = generics.get_object_or_404(models.Subject, pk=request.data.get("subject_id"))
+        user = request.user
+        allowed = (
+            user.role in ("ADMIN", "PRINCIPAL", "SECRETARY")
+            or classroom.class_teacher_id == user.id
+            or models.TeacherSubjectAllocation.objects.filter(
+                teacher=user, classroom=classroom, subject=subject
+            ).exists()
+        )
+        return classroom, subject, allowed
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
+    def save_paper_setup(self, request, pk=None):
+        classroom, subject, allowed = self._paper_access(request)
+        if not allowed:
+            return Response({"detail": "Not allowed."}, status=403)
+        exam = generics.get_object_or_404(
+            models.Exam, pk=request.data.get("exam_id"), grade_level=classroom.grade_level
+        )
+        try:
+            services.save_paper_setup(
+                exam, classroom, subject.id, request.data.get("papers") or [], request.user
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"detail": "Saved."})
+
+    @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
+    def add_paper(self, request, pk=None):
+        classroom, subject, allowed = self._paper_access(request)
+        if not allowed:
+            return Response({"detail": "Not allowed."}, status=403)
+        services.add_subject_paper(subject)
+        return Response({"papers": serializers.SubjectPaperSerializer(
+            subject.papers.order_by("paper_number"), many=True
+        ).data})
+
+    
 class ReportCardQrView(APIView):
     """
     GET /report-cards/<token>/qr/
@@ -1398,6 +1289,15 @@ class ParentStudentLinkViewSet(viewsets.ModelViewSet):
     permission_classes = [utils.IsAdmin]
 
 
+def _all_year_allocations(user):
+    """A teacher's subject allocations across ALL academic years, newest first."""
+    return (
+        models.TeacherSubjectAllocation.objects.filter(teacher=user)
+        .select_related("teacher", "subject", "classroom", "academic_year")
+        .order_by("-academic_year__year", "classroom__grade_level__level_order", "classroom__stream__name")
+    )
+
+
 class EnrollmentViewSet(viewsets.ModelViewSet):
     queryset = models.Enrollment.objects.select_related(
         "student__user", "classroom__grade_level"
@@ -1419,6 +1319,25 @@ class EnrollmentViewSet(viewsets.ModelViewSet):
         if self.request.user and self.request.user.role in (models.User.Role.STUDENT, models.User.Role.PARENT):
             return [IsAuthenticated()]
         return super().get_permissions()
+
+    def filter_queryset(self, queryset):
+        """
+        A teacher opening a class for mark entry asks for ?status=ACTIVE.
+        After promotion nobody in last year's class is ACTIVE, so also return
+        the students who have since been promoted / graduated / repeated,
+        but only for classes this teacher was allocated to.
+        """
+        params = self.request.query_params
+        classroom_id = params.get("classroom", "")
+        if (
+            self.action == "list"
+            and self.request.user.role == models.User.Role.TEACHER
+            and params.get("status") == models.Enrollment.Status.ACTIVE
+            and classroom_id.isdigit()
+            and _all_year_allocations(self.request.user).filter(classroom_id=classroom_id).exists()
+        ):
+            return queryset.filter(classroom_id=classroom_id, status__in=RANKABLE_ENROLLMENT_STATUSES)
+        return super().filter_queryset(queryset)
 
     @action(detail=True, methods=["post"], permission_classes=[utils.IsAdminOrSecretary])
     def promote(self, request, pk=None):
@@ -1682,7 +1601,7 @@ class MyAllocationsView(APIView):
     permission_classes = [utils.IsTeacher]
 
     def get(self, request):
-        allocations = utils.teacher_allocated_classrooms(request.user)
+        allocations = _all_year_allocations(request.user)
         return Response(serializers.TeacherSubjectAllocationSerializer(allocations, many=True).data)
 
 
@@ -1745,8 +1664,8 @@ class ExamResultViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         if user.role == models.User.Role.TEACHER:
-            allocated_classrooms = utils.teacher_allocated_classrooms(user).values_list("classroom_id", flat=True)
-            allocated_subjects = utils.teacher_allocated_classrooms(user).values_list("subject_id", flat=True)
+            allocated_classrooms = _all_year_allocations(user).values_list("classroom_id", flat=True)
+            allocated_subjects = _all_year_allocations(user).values_list("subject_id", flat=True)
             return self.queryset.filter(
                 enrollment__classroom_id__in=allocated_classrooms, subject_id__in=allocated_subjects
             )
@@ -1775,7 +1694,7 @@ class ExamResultViewSet(viewsets.ModelViewSet):
 
         user = request.user
         if user.role == models.User.Role.TEACHER:
-            allocated = utils.teacher_allocated_classrooms(user).filter(subject=subject)
+            allocated = _all_year_allocations(user).filter(subject=subject)
             allocated_classroom_ids = set(allocated.values_list("classroom_id", flat=True))
         else:
             allocated_classroom_ids = None  # admin: no restriction
@@ -1843,7 +1762,7 @@ class ExamResultViewSet(viewsets.ModelViewSet):
             return Response({"detail": "exam, subject and classroom are required."}, status=400)
 
         if user.role == models.User.Role.TEACHER:
-            allowed = utils.teacher_allocated_classrooms(user).filter(
+            allowed = _all_year_allocations(user).filter(
                 subject_id=subject_id, classroom_id=classroom_id
             ).exists()
             if not allowed:

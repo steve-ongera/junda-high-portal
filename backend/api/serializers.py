@@ -225,12 +225,10 @@ class ClassRoomSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
     def get_student_count(self, obj):
-        # Deliberately ACTIVE-only: this is "how many students are sitting
-        # in this class right now", used on the live Classes page. It
-        # correctly goes to 0 once the class is promoted - the /students/
-        # roster endpoint must NOT use this same filter, or it will hide
-        # the historical list entirely.
-        return obj.enrollments.filter(status=models.Enrollment.Status.ACTIVE).count()
+        # Everyone who studied in this class: still active, or since
+        # promoted / graduated / repeated. Keeps past classes usable for
+        # late mark entry. The /students/ roster endpoint is unfiltered.
+        return obj.enrollments.filter(status__in=services.RANKABLE_ENROLLMENT_STATUSES).count()
 
     def get_is_promoted(self, obj):
         return hasattr(obj, "promotion_record")

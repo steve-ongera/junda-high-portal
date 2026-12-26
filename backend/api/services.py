@@ -2424,15 +2424,22 @@ def auto_generate_timetable(term):
 # ADMIN CROSS-SUBJECT MARK SPREADSHEET
 # ---------------------------------------------------------------------------
 def get_admin_exam_spreadsheet(classroom: models.ClassRoom, exam: models.Exam) -> dict:
-    grade_level = classroom.grade_level
     subject_ids = list(
-        models.GradeSubject.objects.filter(grade_level=grade_level).values_list("subject_id", flat=True)
+        models.GradeSubject.objects.filter(grade_level=classroom.grade_level)
+        .values_list("subject_id", flat=True)
     )
     subjects = (
         models.Subject.objects.filter(id__in=subject_ids)
         .prefetch_related("papers")
         .order_by("name")
     )
+    results = list(models.ExamResult.objects.filter(
+        exam=exam, enrollment__classroom=classroom, subject_id__in=subject_ids
+    ))
+    saved_max = {(r.subject_id, r.paper_id): float(r.max_marks) for r in results}
+    setups = {}
+    for p in models.ExamPaperSetup.objects.filter(exam=exam, classroom=classroom):
+        setups.setdefault(p.subject_id, {})[p.paper_id] = p
 
     subject_payload = []
     for s in subjects:
@@ -2444,6 +2451,16 @@ def get_admin_exam_spreadsheet(classroom: models.ClassRoom, exam: models.Exam) -
             ]
         else:
             columns = [{"paper_id": None, "label": s.code, "max_marks": 100.0}]
+
+        own = setups.get(s.id)
+        for col in columns:
+            row = own.get(col["paper_id"]) if own else None
+            col["is_sat"] = bool(row and row.is_sat) if own else True
+            col["max_marks"] = (
+                float(row.max_marks) if row
+                else saved_max.get((s.id, col["paper_id"]), col["max_marks"])
+            )
+
         subject_payload.append({
             "subject_id": s.id,
             "subject_name": s.name,
@@ -2451,23 +2468,22 @@ def get_admin_exam_spreadsheet(classroom: models.ClassRoom, exam: models.Exam) -
             "columns": columns,
         })
 
+    # Promoted/graduated students stay on their old class's mark sheet, so
+    # previous terms and years can still be entered or corrected.
     enrollments = (
-        classroom.enrollments.filter(status=models.Enrollment.Status.ACTIVE)
+        classroom.enrollments.filter(status__in=RANKABLE_ENROLLMENT_STATUSES)
         .select_related("student__user")
         .order_by("student__user__first_name")
     )
     students = [
-        {"enrollment_id": e.id, "admission_no": e.student.admission_no, "full_name": e.student.user.get_full_name()}
+        {"enrollment_id": e.id, "admission_no": e.student.admission_no,
+         "full_name": e.student.user.get_full_name()}
         for e in enrollments
     ]
 
-    results = models.ExamResult.objects.filter(
-        exam=exam, enrollment__classroom=classroom, subject_id__in=subject_ids
-    )
     marks = {}
     for r in results:
-        key = f"{r.enrollment_id}:{r.subject_id}:{r.paper_id or 'single'}"
-        marks[key] = {
+        marks[f"{r.enrollment_id}:{r.subject_id}:{r.paper_id or 'single'}"] = {
             "marks_obtained": None if r.is_absent or r.marks_obtained is None else float(r.marks_obtained),
             "is_absent": r.is_absent,
         }
@@ -3323,3 +3339,50 @@ def misc_receipt_payload(payment):
         "qr_code_base64": generate_receipt_qr_base64(payment),  # only uses .receipt_no
         "balance": None,   # no fee balance on a non-fee receipt
     }
+
+
+
+@transaction.atomic
+def save_paper_setup(exam, classroom, subject_id, papers, user):
+    valid = set(models.SubjectPaper.objects.filter(subject_id=subject_id).values_list("id", flat=True))
+    if not any(p.get("is_sat") for p in papers):
+        raise ValueError("At least one paper must be sat.")
+    for p in papers:
+        paper_id = p.get("paper_id")
+        if paper_id is not None and paper_id not in valid:
+            raise ValueError("A paper does not belong to this subject.")
+        try:
+            out_of = Decimal(str(p.get("max_marks")))
+        except InvalidOperation:
+            raise ValueError("Enter a valid 'out of' value.")
+        if not 0 < out_of <= 1000:
+            raise ValueError("'Out of' must be between 1 and 1000.")
+        is_sat = bool(p.get("is_sat"))
+        models.ExamPaperSetup.objects.update_or_create(
+            exam=exam, classroom=classroom, subject_id=subject_id, paper_id=paper_id,
+            defaults={"max_marks": out_of, "is_sat": is_sat, "updated_by": user},
+        )
+        results = models.ExamResult.objects.filter(
+            exam=exam, enrollment__classroom=classroom, subject_id=subject_id, paper_id=paper_id
+        )
+        if not is_sat:
+            results.delete()
+        elif results.filter(marks_obtained__gt=out_of).exists():
+            raise ValueError(f"Some saved marks are higher than {out_of}. Correct them first.")
+        else:
+            results.update(max_marks=out_of)
+
+
+@transaction.atomic
+def add_subject_paper(subject):
+    papers = list(subject.papers.order_by("paper_number"))
+    if not papers:
+        first = models.SubjectPaper.objects.create(subject=subject, paper_number=1, name="Paper 1")
+        # existing single-column marks become Paper 1
+        models.ExamResult.objects.filter(subject=subject, paper__isnull=True).update(paper=first)
+        models.ExamPaperSetup.objects.filter(subject=subject, paper__isnull=True).update(paper=first)
+        papers = [first]
+    number = papers[-1].paper_number + 1
+    models.SubjectPaper.objects.create(subject=subject, paper_number=number, name=f"Paper {number}")
+    subject.has_papers = True
+    subject.save(update_fields=["has_papers"])

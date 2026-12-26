@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { academicsApi, calendarApi, examsApi } from "../../services/api";
+//src/pages/admin/marksentry.jsx for junda school
+import { useEffect, useMemo, useRef, useState } from "react";
+import api, { academicsApi, calendarApi, examsApi } from "../../services/api";
 import Breadcrumb from "../../components/Breadcrumb";
+import PaperSetup from "../../components/PaperSetup";
 
 export default function AdminMarkEntry() {
   const [classrooms, setClassrooms] = useState([]);
@@ -19,9 +21,11 @@ export default function AdminMarkEntry() {
   const [cells, setCells] = useState({}); // "enrollment:subject:paperKey" -> { marks_obtained }
   const [loadingSheet, setLoadingSheet] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [addingPaper, setAddingPaper] = useState(null);
   const [message, setMessage] = useState("");
   const [messageType, setMessageType] = useState("info");
+  const [setupSubjectId, setSetupSubjectId] = useState(null); // subject open in the papers modal
+  const [removing, setRemoving] = useState(false);
+  const dirty = useRef(new Set()); // cells typed but not yet saved
 
   useEffect(() => {
     academicsApi.allClassrooms().then(({ data }) => setClassrooms(data));
@@ -72,6 +76,36 @@ export default function AdminMarkEntry() {
     setSheet(null);
     setCells({});
     setMessage("");
+    setSetupSubjectId(null);
+    dirty.current.clear();
+  };
+
+  // Fetches the sheet without clearing the screen. Unsaved marks are kept,
+  // except on papers that are no longer sat.
+  const fetchSheet = async () => {
+    const { data } = await academicsApi.examSpreadsheet(classroomId, examId);
+    // "all" feeds the paper setup panel; the table shows only the papers that were sat
+    setSheet({
+      ...data,
+      all: data.subjects,
+      subjects: data.subjects.map((s) => ({ ...s, columns: s.columns.filter((c) => c.is_sat !== false) })),
+    });
+    setCells((prev) => {
+      const next = {};
+      data.students.forEach((s) => {
+        data.subjects.forEach((subj) => {
+          subj.columns.forEach((col) => {
+            const key = `${s.enrollment_id}:${subj.subject_id}:${col.paper_id ?? "single"}`;
+            if (col.is_sat === false) dirty.current.delete(key);
+            const existing = data.marks[key];
+            next[key] = dirty.current.has(key) && prev[key]
+              ? prev[key]
+              : { marks_obtained: existing && existing.marks_obtained != null ? existing.marks_obtained : "" };
+          });
+        });
+      });
+      return next;
+    });
   };
 
   const loadSheet = async () => {
@@ -79,19 +113,7 @@ export default function AdminMarkEntry() {
     resetSheet();
     setLoadingSheet(true);
     try {
-      const { data } = await academicsApi.examSpreadsheet(classroomId, examId);
-      setSheet(data);
-      const initial = {};
-      data.students.forEach((s) => {
-        data.subjects.forEach((subj) => {
-          subj.columns.forEach((col) => {
-            const key = `${s.enrollment_id}:${subj.subject_id}:${col.paper_id ?? "single"}`;
-            const existing = data.marks[key];
-            initial[key] = { marks_obtained: existing && existing.marks_obtained != null ? existing.marks_obtained : "" };
-          });
-        });
-      });
-      setCells(initial);
+      await fetchSheet();
     } catch (err) {
       setMessage(err.response?.data?.detail || "Could not load the spreadsheet.");
       setMessageType("danger");
@@ -100,60 +122,39 @@ export default function AdminMarkEntry() {
     }
   };
 
-  const updateCell = (key, value) => {
-    setCells((prev) => ({ ...prev, [key]: { marks_obtained: value } }));
-  };
-
-  const addPaperColumn = async (subjectId) => {
-    setAddingPaper(subjectId);
+  // Unticks one paper through the same endpoint PaperSetup uses, so it saves at once.
+  const removePaper = async (subjectId, col) => {
+    const subject = sheet.all.find((s) => s.subject_id === subjectId);
+    if (!window.confirm(`Remove ${col.label}? Its marks for this exam will be lost.`)) return;
+    setRemoving(true);
+    setMessage("");
     try {
-      const subj = sheet.subjects.find((s) => s.subject_id === subjectId);
-      const realPapers = subj.columns.filter((c) => c.paper_id !== null);
-      const nextNumber = realPapers.length + 1;
-
-      const { data: newPaper } = await academicsApi.createSubjectPaper({
-        subject: subjectId,
-        paper_number: nextNumber,
-        name: `Paper ${nextNumber}`,
-        max_marks: 100,
+      await api.post(`/classrooms/${classroomId}/save_paper_setup/`, {
+        subject_id: Number(subjectId),
+        exam_id: Number(examId),
+        papers: subject.columns.map((c) => ({
+          paper_id: c.paper_id,
+          is_sat: c.paper_id === col.paper_id ? false : c.is_sat,
+          max_marks: c.max_marks,
+        })),
       });
-
-      const newColumn = {
-        paper_id: newPaper.id,
-        label: `${subj.subject_code}${nextNumber}`,
-        max_marks: newPaper.max_marks,
-      };
-
-      setSheet((prev) => ({
-        ...prev,
-        subjects: prev.subjects.map((s) =>
-          s.subject_id === subjectId
-            ? { ...s, columns: [...s.columns.filter((c) => c.paper_id !== null), newColumn] }
-            : s
-        ),
-      }));
-
-      setCells((prev) => {
-        const next = { ...prev };
-        sheet.students.forEach((s) => {
-          next[`${s.enrollment_id}:${subjectId}:${newPaper.id}`] = { marks_obtained: "" };
-        });
-        return next;
-      });
+      await fetchSheet();
+      setMessage(`${col.label} removed.`);
+      setMessageType("success");
     } catch (err) {
-      setMessage(err.response?.data ? JSON.stringify(err.response.data) : "Could not add paper column.");
+      setMessage(err.response?.data?.detail || `Could not remove ${col.label}.`);
       setMessageType("danger");
     } finally {
-      setAddingPaper(null);
+      setRemoving(false);
     }
   };
 
-  // ==========================================================================
-  // 🧪 DEV / TESTING ONLY — DELETE THIS FUNCTION AND ITS BUTTON BELOW BEFORE
-  // SHIPPING TO PRODUCTION. Fills every visible cell in the loaded spreadsheet
-  // with a random mark (30%-95% of that column's max_marks) purely client-side
-  // — nothing is sent to the server until the real "Save All Marks" is clicked.
-  // ==========================================================================
+  const updateCell = (key, value) => {
+    dirty.current.add(key);
+    setCells((prev) => ({ ...prev, [key]: { marks_obtained: value } }));
+  };
+
+  // Local testing only. The button is hidden in the production build.
   const seedDemoMarks = () => {
     if (!sheet) return;
     setCells((prev) => {
@@ -165,46 +166,54 @@ export default function AdminMarkEntry() {
             const max = col.max_marks || 100;
             const min = Math.round(max * 0.3);
             const cap = Math.round(max * 0.95);
-            const value = Math.floor(min + Math.random() * (cap - min + 1));
-            next[key] = { marks_obtained: String(value) };
+            dirty.current.add(key);
+            next[key] = { marks_obtained: String(Math.floor(min + Math.random() * (cap - min + 1))) };
           });
         });
       });
       return next;
     });
-    setMessage("Demo marks filled in locally (not saved yet). Click Save All Marks to persist, or reload the page to discard.");
+    setMessage("Demo marks filled in locally (not saved yet).");
     setMessageType("warning");
   };
-  // ==========================================================================
-  // 🧪 END DEV / TESTING ONLY BLOCK
-  // ==========================================================================
 
   const save = async () => {
     if (!sheet) return;
-    setSaving(true);
     setMessage("");
-    try {
-      const entries = [];
-      sheet.students.forEach((s) => {
-        sheet.subjects.forEach((subj) => {
-          subj.columns.forEach((col) => {
-            const key = `${s.enrollment_id}:${subj.subject_id}:${col.paper_id ?? "single"}`;
-            const cell = cells[key] || {};
-            entries.push({
-              enrollment_id: s.enrollment_id,
-              subject_id: subj.subject_id,
-              paper_id: col.paper_id,
-              max_marks: col.max_marks,
-              marks_obtained:
-                cell.marks_obtained === "" || cell.marks_obtained == null ? null : Number(cell.marks_obtained),
-              is_absent: false,
-            });
+    const entries = [];
+    let invalid = 0;
+    sheet.students.forEach((s) => {
+      sheet.subjects.forEach((subj) => {
+        subj.columns.forEach((col) => {
+          const key = `${s.enrollment_id}:${subj.subject_id}:${col.paper_id ?? "single"}`;
+          const raw = cells[key]?.marks_obtained;
+          const value = raw === "" || raw == null ? null : Number(raw);
+          if (value !== null && (value < 0 || value > col.max_marks)) invalid++;
+          entries.push({
+            enrollment_id: s.enrollment_id,
+            subject_id: subj.subject_id,
+            paper_id: col.paper_id,
+            max_marks: col.max_marks,
+            marks_obtained: value,
+            is_absent: false,
           });
         });
       });
+    });
+
+    if (invalid) {
+      setMessage(`Fix ${invalid} mark(s) shown in red: they are outside what the paper is out of.`);
+      setMessageType("danger");
+      return;
+    }
+
+    setSaving(true);
+    const sent = [...dirty.current];
+    try {
       const { data } = await academicsApi.saveExamSpreadsheet(classroomId, { exam_id: examId, entries });
       setMessage(`Saved ${data.saved.length} mark(s).${data.errors.length ? ` ${data.errors.length} error(s).` : ""}`);
       setMessageType(data.errors.length ? "warning" : "success");
+      if (!data.errors.length) sent.forEach((key) => dirty.current.delete(key));
     } catch (err) {
       setMessage(err.response?.data?.detail || "Could not save marks.");
       setMessageType("danger");
@@ -214,6 +223,8 @@ export default function AdminMarkEntry() {
   };
 
   const totalColumns = sheet ? sheet.subjects.reduce((sum, s) => sum + s.columns.length, 0) : 0;
+
+  const setupSubject = sheet?.all.find((s) => s.subject_id === setupSubjectId);
 
   return (
     <div>
@@ -227,8 +238,8 @@ export default function AdminMarkEntry() {
         <div>
           <h1 className="page-title">Mark Entry — All Subjects</h1>
           <p className="page-subtitle">
-            Pick a class and exam, then enter marks for every subject at once — one spreadsheet per class per exam.
-            Leave a cell empty for a student who didn't sit that paper.
+            Pick a class and exam, then enter marks for every subject at once. Leave a cell empty for a
+            student who didn’t sit that paper.
           </p>
         </div>
       </div>
@@ -299,24 +310,23 @@ export default function AdminMarkEntry() {
             </span>
           </div>
 
+          <PaperSetup classroomId={classroomId} examId={examId} subjects={sheet.all} onSaved={fetchSheet} />
+
           <div className="table-responsive" style={{ maxHeight: "70vh" }}>
             <table className="table table-bordered mb-0 spreadsheet-table">
               <thead className="sticky-top bg-white">
                 <tr>
                   <th rowSpan={2} className="spreadsheet-th-sticky-1">Adm No</th>
                   <th rowSpan={2} className="spreadsheet-th-sticky-2">Student</th>
-                  {sheet.subjects.map((subj) => (
-                    <th key={subj.subject_id} colSpan={subj.columns.length} className="text-center" title={subj.subject_name}>
-                      {subj.subject_code}{" "}
+                  {sheet.subjects.filter((subj) => subj.columns.length > 0).map((subj) => (
+                    <th key={subj.subject_id} colSpan={subj.columns.length} className="text-center">
                       <button
                         type="button"
-                        className="btn btn-sm btn-outline-secondary py-0 px-1"
-                        style={{ fontSize: "9px", lineHeight: 1 }}
-                        title={`Add another paper column for ${subj.subject_name}`}
-                        disabled={addingPaper === subj.subject_id}
-                        onClick={() => addPaperColumn(subj.subject_id)}
+                        className="spreadsheet-subject-btn"
+                        title={`Set up ${subj.subject_name} papers`}
+                        onClick={() => setSetupSubjectId(subj.subject_id)}
                       >
-                        {addingPaper === subj.subject_id ? "…" : "+"}
+                        {subj.subject_code} <i className="bi bi-gear"></i>
                       </button>
                     </th>
                   ))}
@@ -326,6 +336,19 @@ export default function AdminMarkEntry() {
                     subj.columns.map((col) => (
                       <th key={`${subj.subject_id}-${col.paper_id ?? "single"}`} className="text-center spreadsheet-subhead" title={subj.subject_name}>
                         {col.label}
+                        <div style={{ fontSize: "9px" }}>/{col.max_marks}</div>
+                        {subj.columns.length > 1 && (
+                          <button
+                            type="button"
+                            className="spreadsheet-remove-btn"
+                            title={`Remove ${col.label}`}
+                            aria-label={`Remove ${col.label}`}
+                            disabled={removing || saving}
+                            onClick={() => removePaper(subj.subject_id, col)}
+                          >
+                            <i className="bi bi-trash"></i>
+                          </button>
+                        )}
                       </th>
                     ))
                   )}
@@ -339,16 +362,19 @@ export default function AdminMarkEntry() {
                     {sheet.subjects.map((subj) =>
                       subj.columns.map((col) => {
                         const key = `${s.enrollment_id}:${subj.subject_id}:${col.paper_id ?? "single"}`;
-                        const cell = cells[key] || { marks_obtained: "" };
+                        const value = cells[key]?.marks_obtained ?? "";
+                        const bad = value !== "" && (Number(value) < 0 || Number(value) > col.max_marks);
                         return (
                           <td key={key} className="spreadsheet-cell">
                             <input
                               type="number"
                               className="spreadsheet-input"
+                              style={bad ? { background: "#fee2e2", color: "#b91c1c" } : undefined}
                               min="0"
                               max={col.max_marks}
-                              value={cell.marks_obtained}
+                              value={value}
                               onChange={(e) => updateCell(key, e.target.value)}
+                              onWheel={(e) => e.currentTarget.blur()}
                             />
                           </td>
                         );
@@ -372,100 +398,202 @@ export default function AdminMarkEntry() {
               <button className="btn btn-success" disabled={saving} onClick={save}>
                 {saving ? "Saving..." : "Save All Marks"}
               </button>
-
-              {/* 🧪 DEV/TESTING ONLY — remove this button before production 🧪 */}
-              <button
-                type="button"
-                className="btn btn-warning border border-danger border-2"
-                style={{ fontWeight: 700 }}
-                onClick={seedDemoMarks}
-                title="DEV ONLY: fills the grid with random marks for testing — remove before production"
-              >
-                🧪 Seed Demo Marks (DEV ONLY — REMOVE ME)
-              </button>
+              {import.meta.env.DEV && (
+                <button type="button" className="btn btn-outline-secondary" onClick={seedDemoMarks}>
+                  Seed Demo Marks (DEV)
+                </button>
+              )}
             </div>
           )}
         </div>
       )}
 
+      {setupSubject && (
+        <>
+          <div
+            className="modal d-block"
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.target === e.currentTarget && setSetupSubjectId(null)}
+            onKeyDown={(e) => e.key === "Escape" && setSetupSubjectId(null)}
+          >
+            <div className="modal-dialog modal-dialog-centered">
+              <div className="modal-content">
+                <div className="modal-header">
+                  <h5 className="modal-title">{setupSubject.subject_name} papers</h5>
+                  <button type="button" className="btn-close" aria-label="Close" autoFocus onClick={() => setSetupSubjectId(null)}></button>
+                </div>
+                <PaperSetup
+                  key={setupSubject.subject_id}
+                  fixedSubjectId={setupSubject.subject_id}
+                  classroomId={classroomId}
+                  examId={examId}
+                  subjects={sheet.all}
+                  onSaved={fetchSheet}
+                />
+              </div>
+            </div>
+          </div>
+          <div className="modal-backdrop show"></div>
+        </>
+      )}
+
       <style>{`
+        /* ---------- Grid frame ---------- */
+        .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        .table-responsive:has(> .spreadsheet-table) {
+          margin: 0 16px 4px;
+          border: 1px solid #d5dbe5;
+          border-radius: 8px;
+          background: #fff;
+          position: relative;
+          isolation: isolate;
+        }
+
+        /* "separate" keeps the borders attached to frozen cells while scrolling */
         .spreadsheet-table {
-          font-size: 12px;
+          --head-1: 32px;
+          --head-2: 42px;
+          --adm-w: 84px;
+          --name-w: 220px;
+          --line: #e2e8f0;
+          --line-strong: #cbd5e1;
+          --head-bg: #f1f5f9;
+          width: 100%;
+          min-width: 100%;
+          border-collapse: separate;
+          border-spacing: 0;
+          font-size: 13px;
         }
         .spreadsheet-table th,
         .spreadsheet-table td {
-          padding: 0 !important;
+          border-style: solid !important;
+          border-color: var(--line) !important;
+          border-width: 0 1px 1px 0 !important;
           vertical-align: middle;
+          box-shadow: none;
+          white-space: nowrap;
+        }
+        .spreadsheet-table tr > :last-child { border-right-width: 0 !important; }
+        .spreadsheet-table tbody tr:last-child > td { border-bottom-width: 0 !important; }
+
+        /* ---------- Header: each row freezes at its own offset ---------- */
+        .spreadsheet-table thead.sticky-top { position: static !important; }
+        .spreadsheet-table thead th {
+          position: sticky !important;
+          z-index: 3;
+          margin: 0;
+          padding: 0 8px !important;
+          background: var(--head-bg) !important;
+          color: #334155;
+          line-height: 1.25;
+          border-color: var(--line-strong) !important;
+        }
+        .spreadsheet-table thead tr:first-child th {
+          top: 0 !important;
+          height: var(--head-1);
+          font-size: 12px;
+          font-weight: 700;
+          letter-spacing: 0.04em;
+        }
+        .spreadsheet-table thead tr:nth-child(2) th {
+          top: var(--head-1) !important;
+          height: var(--head-2);
         }
         .spreadsheet-subhead {
-          font-weight: 500;
-          color: var(--ink-500, #64748b);
-          min-width: 52px;
-          padding: 4px 6px !important;
+          min-width: 64px;
+          font-size: 11.5px;
+          font-weight: 600;
         }
-        .spreadsheet-cell {
-          text-align: center;
-          padding: 0 !important;
-          background: #fff;
+        .spreadsheet-subhead div { color: #64748b; font-weight: 500; line-height: 1.2; }
+
+        .spreadsheet-subject-btn {
+          width: 100%; height: 100%; padding: 4px 0; border: none; background: transparent;
+          font: inherit; letter-spacing: inherit; color: inherit; cursor: pointer;
         }
+        .spreadsheet-subject-btn i { margin-left: 4px; font-size: 10px; color: #94a3b8; }
+        .spreadsheet-subject-btn:hover, .spreadsheet-subject-btn:hover i { color: var(--blue-700, #1d4ed8); }
+        .spreadsheet-table thead tr:nth-child(2) th.spreadsheet-subhead { padding: 0 20px !important; }
+        .spreadsheet-remove-btn {
+          position: absolute; top: 2px; right: 2px; padding: 2px 3px; border: none; border-radius: 4px;
+          background: transparent; color: #94a3b8; font-size: 11px; line-height: 1; cursor: pointer;
+        }
+        .spreadsheet-remove-btn:hover:not(:disabled) { background: #fee2e2; color: #b91c1c; }
+        .spreadsheet-remove-btn:disabled { opacity: 0.4; cursor: default; }
+
+        /* ---------- Body ---------- */
+        .spreadsheet-table tbody td { height: 34px; background: #fff; }
+        .spreadsheet-table tbody td:not([colspan]) { padding: 0 !important; }
+        .spreadsheet-table tbody tr:nth-child(even) > td { background: #f8fafc; }
+        .spreadsheet-table tbody tr:hover > td { background: #eef4ff; }
+        .spreadsheet-table tbody tr:focus-within > td { background: #e6efff; }
+        .spreadsheet-cell { text-align: center; }
+
+        /* ---------- Frozen student columns ---------- */
+        .spreadsheet-th-sticky-1, .spreadsheet-td-sticky-1,
+        .spreadsheet-th-sticky-2, .spreadsheet-td-sticky-2 {
+          position: sticky !important;
+          text-align: left;
+        }
+        .spreadsheet-th-sticky-1, .spreadsheet-td-sticky-1 {
+          left: 0;
+          width: var(--adm-w);
+          min-width: var(--adm-w);
+          max-width: var(--adm-w);
+        }
+        .spreadsheet-th-sticky-2, .spreadsheet-td-sticky-2 {
+          left: var(--adm-w);
+          width: var(--name-w);
+          min-width: var(--name-w);
+          max-width: var(--name-w);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          border-right: 2px solid var(--line-strong) !important;
+        }
+        .spreadsheet-table thead .spreadsheet-th-sticky-1,
+        .spreadsheet-table thead .spreadsheet-th-sticky-2 {
+          z-index: 5;
+          padding: 0 12px !important;
+        }
+        .spreadsheet-table tbody td.spreadsheet-td-sticky-1,
+        .spreadsheet-table tbody td.spreadsheet-td-sticky-2 {
+          z-index: 2;
+          padding: 0 12px !important;
+        }
+        .spreadsheet-td-sticky-1 {
+          color: var(--blue-700, #1d4ed8);
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+        }
+        .spreadsheet-td-sticky-2 { color: #0f172a; font-weight: 500; }
+
+        /* ---------- Mark inputs ---------- */
         .spreadsheet-input {
+          display: block;
+          box-sizing: border-box;
           width: 100%;
-          min-width: 52px;
-          height: 30px;
-          font-size: 12px;
-          text-align: center;
-          padding: 2px 4px;
+          min-width: 64px;
+          height: 34px;
+          margin: 0;
+          padding: 0 6px;
           border: none;
           border-radius: 0;
           background: transparent;
-          display: block;
-          box-sizing: border-box;
-        }
-        /* Remove number input spinners */
-        .spreadsheet-input::-webkit-outer-spin-button,
-        .spreadsheet-input::-webkit-inner-spin-button {
-          -webkit-appearance: none;
-          margin: 0;
-        }
-        .spreadsheet-input[type="number"] {
+          color: #0f172a;
+          font-family: inherit;
+          font-size: 13px;
+          font-variant-numeric: tabular-nums;
+          text-align: center;
           -moz-appearance: textfield;
           appearance: textfield;
         }
+        .spreadsheet-input::-webkit-outer-spin-button,
+        .spreadsheet-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
         .spreadsheet-input:focus {
           outline: none;
-          background: #eff6ff;
+          background: #fff;
           box-shadow: inset 0 0 0 2px var(--blue-600, #2563eb);
-        }
-        .spreadsheet-th-sticky-1, .spreadsheet-td-sticky-1 {
-          position: sticky;
-          left: 0;
-          background: #fff;
-          z-index: 2;
-          min-width: 80px;
-          font-weight: 600;
-          color: var(--blue-700, #1d4ed8);
-          padding: 4px 6px !important;
-        }
-        .spreadsheet-th-sticky-2, .spreadsheet-td-sticky-2 {
-          position: sticky;
-          left: 80px;
-          background: #fff;
-          z-index: 2;
-          min-width: 120px;
-          max-width: 150px;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-          padding: 4px 6px !important;
-        }
-        /* Make the table responsive and scrollable */
-        .table-responsive {
-          overflow-x: auto;
-          -webkit-overflow-scrolling: touch;
-        }
-        .table-responsive .spreadsheet-table {
-          width: 100%;
-          min-width: max-content;
         }
       `}</style>
     </div>

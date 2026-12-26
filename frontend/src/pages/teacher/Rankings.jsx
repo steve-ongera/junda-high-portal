@@ -502,7 +502,7 @@ export default function TeacherRankings() {
     <div>
       <div className="page-header">
         <div className="d-flex align-items-center gap-3">
-          <img src={logoImage} alt="Junda High School Shanzu" style={{ width: 76, height: 52, objectFit: "contain" }} />
+
           <div>
             <h2 className="page-title mb-0">Class Rankings</h2>
             <p className="text-muted mb-0" style={{ fontSize: "var(--fs-sm)" }}>
