@@ -466,7 +466,9 @@ class GradeLevelViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet
         term_id = request.query_params.get("term")
         term = (
             generics.get_object_or_404(models.Term, pk=term_id) if term_id
-            else models.Term.objects.filter(academic_year=academic_year, is_current=True).first()
+            # a past year has no current term, so fall back to its last term
+            else models.Term.objects.filter(academic_year=academic_year)
+            .order_by("-is_current", "-term_number").first()
         )
         if not term:
             return Response({"detail": "No term specified for this academic year."}, status=400)
@@ -493,7 +495,8 @@ class GradeLevelViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet
             )
 
         enrollments = (
-            models.Enrollment.objects.filter(classroom__in=classrooms, status=models.Enrollment.Status.ACTIVE)
+            # not just ACTIVE: after promotion, last year's students are PROMOTED/GRADUATED/REPEATED
+            models.Enrollment.objects.filter(classroom__in=classrooms, status__in=RANKABLE_ENROLLMENT_STATUSES)
             .select_related("student__user", "classroom__stream")
             .order_by("student__user__first_name")
         )
@@ -514,6 +517,10 @@ class GradeLevelViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet
         expected_for = services.get_expected_subject_counts(
             grade_level, [e.id for e in enrollments]
         )
+
+        subjects_by_id = {s.id: s for s in subjects}
+        ids_by_name = {s.name: s.id for s in subjects}
+        points_cache = {}
 
         scored = []
         for enrollment in enrollments:
@@ -554,6 +561,7 @@ class GradeLevelViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet
                 if has_marks else None
             )
             scored.append({
+                "key": (average,),
                 "enrollment": enrollment,
                 "has_marks": has_marks,
                 "average": average,
@@ -566,10 +574,19 @@ class GradeLevelViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet
                 "subjects_scored": len(pct_values),   # NEW
                 "subjects_expected": expected,        # NEW
             })
+            if has_marks and services.uses_best7(grade_level):
+                b = services.score_best7(
+                    grade_level, term,
+                    {ids_by_name[m["subject"]]: m["average"] for m in subject_marks if m["average"] is not None},
+                    subjects_by_id, points_cache,
+                )
+                scored[-1].update(average=b["average"], total=b["marks"], total_points=b["points"],
+                                  average_points=b["average_points"], overall_grade=b["grade"],
+                                  subjects_expected=7, key=b["key"])
 
         with_marks = sorted(
             (s for s in scored if s["has_marks"]),
-            key=lambda s: (-s["average"], s["enrollment"].student.admission_no),
+            key=lambda s: (tuple(-x for x in s["key"]), s["enrollment"].student.admission_no),
         )
         without_marks = sorted(
             (s for s in scored if not s["has_marks"]),
@@ -579,9 +596,9 @@ class GradeLevelViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet
         results_payload = []
         prev_avg, rank = None, 0
         for idx, row in enumerate(with_marks, start=1):
-            if row["average"] != prev_avg:
+            if row["key"] != prev_avg:
                 rank = idx
-            prev_avg = row["average"]
+            prev_avg = row["key"]
             results_payload.append({
                 "enrollment_id": row["enrollment"].id,
                 "admission_no": row["enrollment"].student.admission_no,
@@ -763,10 +780,12 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         term_id = request.query_params.get("term")
         term = (
             generics.get_object_or_404(models.Term, pk=term_id) if term_id
-            else models.Term.objects.filter(is_current=True).first()
+            # the classroom's own year, so a 2026 class is never ranked on a 2027 term
+            else models.Term.objects.filter(academic_year=classroom.academic_year)
+            .order_by("-is_current", "-term_number").first()
         )
         if not term:
-            return Response({"detail": "No term specified and no current term is configured."}, status=400)
+            return Response({"detail": "No term specified and none is configured for this class's year."}, status=400)
 
         available_exams = models.Exam.objects.filter(
             term=term, grade_level=classroom.grade_level
@@ -878,7 +897,7 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
                 )
                 if has_marks else None
             )
-            return {
+            row = {
                 "enrollment": enrollment,
                 "has_marks": has_marks,
                 "average": average,
@@ -889,7 +908,22 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
                 "average_points": round(sum(points_values) / expected, 2) if points_values else None,
                 "subjects_scored": len(pct_values),
                 "subjects_expected": expected,
+                "key": (average,),
             }
+            if has_marks and services.uses_best7(classroom.grade_level):
+                b = services.score_best7(
+                    classroom.grade_level, term,
+                    {ids_by_name[m["subject"]]: m["average"] for m in subject_marks if m["average"] is not None},
+                    subjects_by_id, points_cache,
+                )
+                row.update(average=b["average"], total=b["marks"], total_points=b["points"],
+                           average_points=b["average_points"], overall_grade=b["grade"],
+                           subjects_expected=7, key=b["key"])
+            return row
+
+        subjects_by_id = {s.id: s for s in subjects}
+        ids_by_name = {s.name: s.id for s in subjects}
+        points_cache = {}
 
         # ---- grade-wide ranking: every stream of this grade, same year ----
         grade_enrollments = list(
@@ -915,14 +949,22 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
 
         overall_avgs = {}
         for enr_id, by_subject in grade_pcts.items():
+            if services.uses_best7(classroom.grade_level):
+                overall_avgs[enr_id] = services.score_best7(
+                    classroom.grade_level, term,
+                    {sid: services.round_mark(sum(v) / len(v)) for sid, v in by_subject.items()},
+                    subjects_by_id, points_cache,
+                )["key"]
+                continue
             subject_avgs = [round(sum(v) / len(v), 1) for v in by_subject.values()]
-            overall_avgs[enr_id] = round(
+            overall_avgs[enr_id] = (round(
                 sum(subject_avgs) / grade_expected_for(enr_id, len(subject_avgs)), 1
-            )
+            ),)
 
         overall_ranks, prev_overall_avg, overall_rank = {}, None, 0
         ordered_overall = sorted(
-            overall_avgs.items(), key=lambda kv: (-kv[1], admission_by_enrollment[kv[0]])
+            overall_avgs.items(),
+            key=lambda kv: (tuple(-x for x in kv[1]), admission_by_enrollment[kv[0]])
         )
         for idx, (enr_id, avg) in enumerate(ordered_overall, start=1):
             if avg != prev_overall_avg:
@@ -962,7 +1004,7 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         scored = [score_enrollment(e) for e in enrollments]
         with_marks = sorted(
             (s for s in scored if s["has_marks"]),
-            key=lambda s: (-s["average"], s["enrollment"].student.admission_no),
+            key=lambda s: (tuple(-x for x in s["key"]), s["enrollment"].student.admission_no),
         )
         without_marks = sorted(
             (s for s in scored if not s["has_marks"]),
@@ -972,9 +1014,9 @@ class ClassRoomViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet)
         results_payload = []
         prev_avg, rank = None, 0
         for idx, row in enumerate(with_marks, start=1):
-            if row["average"] != prev_avg:
+            if row["key"] != prev_avg:
                 rank = idx
-            prev_avg = row["average"]
+            prev_avg = row["key"]
             results_payload.append(build_row(row, rank))
 
         next_rank = len(with_marks) + 1
@@ -1204,6 +1246,34 @@ class StudentPagination(PageNumberPagination):
     max_page_size = 500
 
 
+class StudentFilter(django_filters.FilterSet):
+    """
+    grade_level (Form 3) and stream (Red) filter on the CURRENT academic year.
+    Both go into one .filter() call so they match the same enrollment.
+    """
+    grade_level = django_filters.NumberFilter(method="_keep")
+    stream = django_filters.NumberFilter(method="_keep")
+
+    class Meta:
+        model = models.StudentProfile
+        fields = ["curriculum_type", "is_active", "gender"]
+
+    def _keep(self, queryset, name, value):
+        return queryset  # applied together in filter_queryset
+
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        lookup = {}
+        if self.form.cleaned_data.get("grade_level"):
+            lookup["enrollments__classroom__grade_level_id"] = self.form.cleaned_data["grade_level"]
+        if self.form.cleaned_data.get("stream"):
+            lookup["enrollments__classroom__stream_id"] = self.form.cleaned_data["stream"]
+        if lookup:
+            lookup["enrollments__academic_year__is_current"] = True
+            queryset = queryset.filter(**lookup).distinct()
+        return queryset
+
+
 class StudentProfileViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet):
     """Deleting a student is guarded: requires IsSuperAdmin in addition to IsAdmin (see utils.py and get_permissions below)."""
 
@@ -1211,7 +1281,7 @@ class StudentProfileViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelVie
     permission_classes = [utils.IsAdminOrSecretary]
     pagination_class = StudentPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
-    filterset_fields = ["curriculum_type", "is_active", "gender"]
+    filterset_class = StudentFilter
     search_fields = ["admission_no", "user__first_name", "user__last_name"]
 
     def get_serializer_class(self):
@@ -1232,6 +1302,10 @@ class StudentProfileViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelVie
     def get_permissions(self):
         # Students/parents read only their own scoped queryset (see
         # get_queryset) - never write.
+        # Full student record (fees, marks) is for the office only. Checked
+        # first so a student/parent can't reach unpublished marks.
+        if self.action in ("overview", "fees", "academics", "roster"):
+            return [utils.IsAdminOrSecretary()]
         if self.request.user and self.request.user.role in (models.User.Role.STUDENT, models.User.Role.PARENT):
             return [IsAuthenticated()]
         if self.action == "destroy":
@@ -1261,6 +1335,131 @@ class StudentProfileViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelVie
             student, serializer.validated_data.get("new_password") or None
         )
         return Response({"detail": "Password reset successfully.", "new_password": new_password})
+
+    # ---------------- STUDENT LIST (PDF download) ----------------
+    @action(detail=False, methods=["get"])
+    def roster(self, request):
+        """Every student matching the list filters/search, unpaginated, with guardians."""
+        qs = self.filter_queryset(self.get_queryset()).order_by("user__first_name", "user__last_name")
+        rows = []
+        for student in qs:
+            row = serializers.ClassroomStudentSerializer(student).data
+            enrollment = student.current_enrollment
+            row["classroom"] = str(enrollment.classroom) if enrollment else None
+            rows.append(row)
+        return Response(rows)
+
+    # ---------------- STUDENT RECORD (detail window) ----------------
+    @action(detail=True, methods=["get"])
+    def overview(self, request, pk=None):
+        student = self.get_object()
+        return Response({
+            "balance": float(services.get_outstanding_balance(student)),
+            "login_enabled": student.user.is_active,
+        })
+
+    @action(detail=True, methods=["get"])
+    def fees(self, request, pk=None):
+        student = self.get_object()
+        totals = services.get_ledger_totals_bulk([student.id]).get(student.id) or {}
+        term_order = ("fee_structure__term__academic_year__year", "fee_structure__term__term_number", "id")
+
+        invoices = (
+            models.Invoice.objects.filter(enrollment__student=student)
+            .select_related("fee_structure__term__academic_year", "enrollment__classroom__grade_level",
+                            "enrollment__classroom__stream", "enrollment__classroom__academic_year")
+            .order_by(*term_order)
+        )
+
+        # A payment split over several terms shares one receipt number.
+        receipts = {}
+        payments = (
+            models.Payment.objects.filter(invoice__enrollment__student=student)
+            .select_related("invoice__fee_structure__term__academic_year", "recorded_by")
+            .order_by("paid_at", "id")
+        )
+        for p in payments:
+            row = receipts.setdefault(p.receipt_no or f"id-{p.id}", {
+                "id": p.id, "receipt_no": p.receipt_no, "paid_at": p.paid_at,
+                "method": p.get_method_display(), "reference": p.reference,
+                "amount": Decimal("0"), "terms": [],
+                "recorded_by": p.recorded_by.get_full_name() if p.recorded_by else "Self-service",
+            })
+            row["amount"] += p.amount
+            term = str(p.invoice.fee_structure.term)
+            if term not in row["terms"]:
+                row["terms"].append(term)
+
+        others = (
+            models.MiscPayment.objects.filter(student=student)
+            .prefetch_related("lines").order_by("-paid_at")
+        )
+
+        return Response({
+            "summary": {
+                "opening_balance": float(totals.get("opening", 0)),
+                "total_charged": float(totals.get("charged", 0)),
+                "total_paid": float(totals.get("paid", 0)),
+                "balance": float(totals.get("balance", 0)),
+            },
+            "invoices": [{
+                "id": i.id, "term": str(i.fee_structure.term), "classroom": str(i.enrollment.classroom),
+                "brought_forward": float(i.brought_forward), "term_charge": float(i.term_charge),
+                "amount_due": float(i.amount_due), "amount_paid": float(i.amount_paid),
+                "balance": float(i.balance),
+            } for i in invoices],
+            "payments": [
+                {**r, "amount": float(r["amount"]), "term": ", ".join(r.pop("terms"))}
+                for r in reversed(list(receipts.values()))
+            ],
+            "other_payments": [{
+                "id": m.id, "receipt_no": m.receipt_no, "paid_at": m.paid_at,
+                "items": ", ".join(l.description for l in m.lines.all()),
+                "method": m.get_method_display(), "amount": float(m.total_amount),
+            } for m in others],
+        })
+
+    @action(detail=True, methods=["get"])
+    def academics(self, request, pk=None):
+        student = self.get_object()
+        enrollments = (
+            models.Enrollment.objects.filter(student=student)
+            .select_related("classroom__grade_level", "classroom__stream",
+                            "classroom__academic_year", "academic_year")
+            .order_by("-academic_year__year", "-id")
+        )
+        years = []
+        for e in enrollments:
+            exam_ids = models.ExamResult.objects.filter(enrollment=e).values_list("exam_id", flat=True)
+            exams = (
+                models.Exam.objects.filter(id__in=exam_ids)
+                .select_related("term__academic_year")
+                .order_by("-term__term_number", "-id")
+            )
+            rows = []
+            for exam in exams:
+                s = services.get_student_exam_summary(e, exam)
+                if not s["has_marks"]:
+                    continue
+                rows.append({
+                    "exam_id": exam.id, "exam": exam.name, "term": str(exam.term),
+                    "term_id": exam.term_id, "term_number": exam.term.term_number,
+                    "is_published": exam.is_published,
+                    "average": s["average"], "overall_grade": s["overall_grade"],
+                    "class_position": s["class_position"], "class_size": s["class_size"],
+                    "grade_position": s["grade_position"], "grade_size": s["grade_size"],
+                    "subjects": [{
+                        "subject": x["subject_name"], "marks": x["marks"], "out_of": x["max"],
+                        "percentage": x["percentage"], "grade": x["grade"], "remark": x["remark"],
+                    } for x in s["subjects"]],
+                })
+            years.append({
+                "enrollment_id": e.id, "classroom": str(e.classroom),
+                "classroom_id": e.classroom_id,
+                "academic_year": e.academic_year.year, "status": e.get_status_display(),
+                "is_current": e.academic_year.is_current, "exams": rows,
+            })
+        return Response({"years": years})
 
 
 class AdmitStudentView(generics.CreateAPIView):

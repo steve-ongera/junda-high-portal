@@ -811,6 +811,16 @@ def get_report_card_verification(token: str) -> dict:
             points_values.append(float(grade.points))
 
     has_marks = bool(pct_values)
+    best7 = None
+    if has_marks and uses_best7(classroom.grade_level):
+        sat = {}
+        for subject in subjects:
+            qs = result_filter(enrollment=enrollment, subject=subject)
+            if qs.exists():
+                sat[subject.id] = round_mark(
+                    sum(float(r.marks_obtained) / float(r.max_marks) * 100 for r in qs) / qs.count()
+                )
+        best7 = score_best7(classroom.grade_level, term, sat, {s.id: s for s in subjects}, {})
     # CHANGED: divide by the subjects the student is EXPECTED to take, not
     # just the ones that have marks (matches the Rankings page).
     expected = (
@@ -829,7 +839,7 @@ def get_report_card_verification(token: str) -> dict:
         enrollment=enrollment, term=term, checkpoint=models.TermPositionRanking.Checkpoint.ENDTERM
     ).first()
 
-    return {
+    result = {
         **identity,
         "average_marks": average,
         "overall_grade": overall_grade.grade_letter if overall_grade else None,
@@ -842,6 +852,72 @@ def get_report_card_verification(token: str) -> dict:
         "class_size": None,
         "grade_position": ranking.grade_position if ranking else None,
         "grade_size": None,
+    }
+    if best7:
+        result.update(
+            average_marks=best7["average"], overall_grade=best7["grade"],
+            total_points=best7["points"], average_points=best7["average_points"],
+        )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# KCSE BEST-7 (8-4-4 classes)
+# Counts Mathematics, the best language and the five best other subjects
+# (only one religious subject). Students are ranked by total points, then
+# total marks. CBC classes are not affected.
+# ---------------------------------------------------------------------------
+_KCSE_LETTERS = ["E", "D-", "D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A"]
+
+
+def uses_best7(grade_level) -> bool:
+    return grade_level.curriculum_type == models.CurriculumType.LEGACY_844
+
+
+def _subject_slot(name: str) -> str:
+    words = (name or "").upper().replace(".", "")
+    if "MATH" in words:
+        return "maths"
+    if any(k in words for k in ("ENGLISH", "KISWAHILI", "SIGN LANGUAGE")) or words.strip() == "KSL":
+        return "language"
+    if words.strip() in ("CRE", "IRE", "HRE") or any(k in words for k in ("RELIGIOUS", "CHRISTIAN", "ISLAMIC", "HINDU")):
+        return "religion"
+    return "other"
+
+
+def score_best7(grade_level, term, subject_pcts: dict, subjects_by_id: dict, cache: dict) -> dict:
+    """
+    subject_pcts: {subject_id: rounded percentage} for the subjects sat.
+    cache: any dict shared across students, to avoid repeating grade lookups.
+    """
+    slots = {"maths": [], "language": [], "religion": [], "other": []}
+    for subject_id, pct in subject_pcts.items():
+        subject = subjects_by_id.get(subject_id)
+        if (subject_id, pct) not in cache:
+            cache[(subject_id, pct)] = float(grade_for_percentage(
+                grade_level.curriculum_type, Decimal(str(pct)), subject,
+                grade_level=grade_level, term=term,
+            ).points)
+        slot = _subject_slot(subject.name if subject else "")
+        slots[slot].append((cache[(subject_id, pct)], pct, subject_id))
+    for entries in slots.values():
+        entries.sort(reverse=True)
+
+    # a second language competes with the other subjects; a second religion never counts
+    others = sorted(slots["other"] + slots["language"][1:] + slots["religion"][:1], reverse=True)
+    counted = slots["maths"][:1] + slots["language"][:1] + others[:5]
+
+    points = sum(c[0] for c in counted)
+    marks = round(sum(c[1] for c in counted), 1)
+    mean_grade_points = min(12, max(1, int(points / 7 + 0.5)))
+    return {
+        "points": round(points, 1),
+        "marks": marks,
+        "average": round_mark(marks / 7),
+        "average_points": round(points / 7, 2),
+        "grade": _KCSE_LETTERS[mean_grade_points - 1],
+        "counted_ids": {c[2] for c in counted},
+        "key": (round(points, 1), marks),
     }
 
 
@@ -856,7 +932,9 @@ def rank_classroom(term: models.Term, classroom: models.ClassRoom, checkpoint: s
     checkpoint = "ENDTERM"  -> combine exams flagged counts_towards_endterm_rank
 
     Weighted average per student = sum(marks * exam_weight) / sum(max_marks * exam_weight)
-    across all subjects and all included exams, expressed back out of 100.
+    across all subjects and all included exams, expressed back out of 100,
+    then scaled by subjects sat / subjects expected (the same rule as the
+    report card), so sitting only a few subjects cannot put a student on top.
     """
     flag = "counts_towards_midterm_rank" if checkpoint == "MIDTERM" else "counts_towards_endterm_rank"
     exams = models.Exam.objects.filter(
@@ -865,8 +943,15 @@ def rank_classroom(term: models.Term, classroom: models.ClassRoom, checkpoint: s
 
     enrollments = models.Enrollment.objects.filter(classroom=classroom, academic_year=term.academic_year)
 
+    expected_for = get_expected_subject_counts(classroom.grade_level, [e.id for e in enrollments])
+
+    best7 = uses_best7(classroom.grade_level)
+    subjects_by_id, cache = {s.id: s for s in models.Subject.objects.all()}, {}
+
     scored = []
     for enrollment in enrollments:
+        sat_subjects = set()
+        by_subject = defaultdict(lambda: [Decimal("0"), Decimal("0")])
         weighted_sum = Decimal("0")
         weighted_max = Decimal("0")
         for exam in exams:
@@ -877,18 +962,29 @@ def rank_classroom(term: models.Term, classroom: models.ClassRoom, checkpoint: s
             for r in results:
                 weighted_sum += r.marks_obtained * weight
                 weighted_max += r.max_marks * weight
+                sat_subjects.add(r.subject_id)
+                by_subject[r.subject_id][0] += r.marks_obtained * weight
+                by_subject[r.subject_id][1] += r.max_marks * weight
 
         average = float(weighted_sum / weighted_max * 100) if weighted_max else 0
-        scored.append({"enrollment": enrollment, "total": weighted_sum, "average": round(average, 2)})
+        if sat_subjects:
+            average *= len(sat_subjects) / expected_for(enrollment.id, len(sat_subjects))
+        row = {"enrollment": enrollment, "total": weighted_sum, "average": round(average, 2)}
+        row["key"] = (row["average"],)
+        if best7:
+            pcts = {sid: round_mark(float(m / mx * 100)) for sid, (m, mx) in by_subject.items() if mx}
+            b = score_best7(classroom.grade_level, term, pcts, subjects_by_id, cache)
+            row.update(total=Decimal(str(b["marks"])), average=b["average"], key=b["key"])
+        scored.append(row)
 
     # Class position: rank by average, descending, ties share a rank (1,2,2,4 style).
-    scored.sort(key=lambda x: x["average"], reverse=True)
+    scored.sort(key=lambda x: x["key"], reverse=True)
     with transaction.atomic():
-        prev_avg, rank = None, 0
+        prev_key, rank = None, 0
         for idx, row in enumerate(scored, start=1):
-            if row["average"] != prev_avg:
+            if row["key"] != prev_key:
                 rank = idx
-            prev_avg = row["average"]
+            prev_key = row["key"]
             models.TermPositionRanking.objects.update_or_create(
                 term=term, enrollment=row["enrollment"], checkpoint=checkpoint,
                 defaults={
@@ -907,12 +1003,12 @@ def rank_grade(term: models.Term, grade_level: models.GradeLevel, checkpoint: st
     for classroom in classrooms:
         all_scores += rank_classroom(term, classroom, checkpoint)
 
-    all_scores.sort(key=lambda x: x["average"], reverse=True)
-    prev_avg, rank = None, 0
+    all_scores.sort(key=lambda x: x["key"], reverse=True)
+    prev_key, rank = None, 0
     for idx, row in enumerate(all_scores, start=1):
-        if row["average"] != prev_avg:
+        if row["key"] != prev_key:
             rank = idx
-        prev_avg = row["average"]
+        prev_key = row["key"]
         models.TermPositionRanking.objects.filter(
             term=term, enrollment=row["enrollment"], checkpoint=checkpoint
         ).update(grade_position=rank)
@@ -933,7 +1029,7 @@ RANKABLE_ENROLLMENT_STATUSES = (
 def _competition_ranks(averages: dict) -> dict:
     """{key: average} -> {key: rank}. Ties share a rank (1, 2, 2, 4)."""
     ranks, prev, rank = {}, None, 0
-    for idx, (key, avg) in enumerate(sorted(averages.items(), key=lambda kv: -kv[1]), start=1):
+    for idx, (key, avg) in enumerate(sorted(averages.items(), key=lambda kv: kv[1], reverse=True), start=1):
         if avg != prev:
             rank = idx
         prev = avg
@@ -1090,6 +1186,18 @@ def get_student_exam_summary(enrollment: models.Enrollment, exam: models.Exam) -
         curriculum_type, Decimal(str(average)), grade_level=grade_level, term=term
     )
 
+    best7 = uses_best7(grade_level)
+    if best7:
+        all_subjects = {s.id: s for s in models.Subject.objects.all()}
+        cache = {}
+        scores = {
+            eid: score_best7(grade_level, term,
+                             {sid: round_mark(subject_pct(c)) for sid, c in cells.items()},
+                             all_subjects, cache)
+            for eid, cells in per_subject.items()
+        }
+        averages = {eid: b["key"] for eid, b in scores.items()}
+
     grade_ranks = _competition_ranks({e: a for e, a in averages.items() if e in classroom_by_enrollment})
 
     # CLASS position uses the same figure the admin ranking uses
@@ -1100,12 +1208,12 @@ def get_student_exam_summary(enrollment: models.Enrollment, exam: models.Exam) -
         return round_mark(sum(pcts) / expected_for(eid, len(pcts)))
 
     class_ranks = _competition_ranks({
-        e: displayed_average(e, per_subject[e])
+        e: scores[e]["key"] if best7 else displayed_average(e, per_subject[e])
         for e in per_subject
         if classroom_by_enrollment.get(e) == classroom.id
     })
 
-    return {
+    result = {
         "exam_id": exam.id,
         "enrollment_id": enrollment.id,
         "has_marks": True,
@@ -1125,6 +1233,16 @@ def get_student_exam_summary(enrollment: models.Enrollment, exam: models.Exam) -
         "subjects_expected": my_expected,         # NEW
         "subjects": subject_rows,
     }
+    if best7:
+        b = scores[enrollment.id]
+        for r in subject_rows:
+            r["counted"] = r["subject_id"] in b["counted_ids"]
+        result.update(
+            total_marks=b["marks"], total_max=700.0, average=b["average"],
+            total_points=b["points"], average_points=b["average_points"],
+            overall_grade=b["grade"],
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------
