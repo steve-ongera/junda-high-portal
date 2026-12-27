@@ -1,10 +1,11 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
-import { studentsApi, academicsApi, authApi } from "../../services/api";
+import { studentsApi, studentRecordApi, academicsApi, authApi } from "../../services/api";
 import Breadcrumb from "../../components/Breadcrumb";
 import TableSkeleton from "../../components/TableSkeleton";
 import Pagination from "../../components/Pagination";
 import Modal from "../../components/Modal";
 import StudentProfileModal from "../../components/StudentProfileModal";
+import { downloadStudentListPdf } from "../../utils/studentPdfs";
 
 // Red asterisk shown next to every required field label.
 const Req = () => <span className="text-danger" style={{ color: "red" }}> *</span>;
@@ -184,6 +185,61 @@ export default function AdminStudents() {
     setCurrentPage(1);
   };
 
+  // ---------------- DOWNLOAD LIST (PDF) ----------------
+  const [downloading, setDownloading] = useState(false);
+
+  // Downloads every student matching the search and filters, not just this page.
+  const handleDownloadPdf = async () => {
+    setDownloading(true);
+    try {
+      const params = {};
+      if (searchQuery) params.search = searchQuery;
+      if (filters.gender) params.gender = filters.gender;
+      if (filters.curriculum_type) params.curriculum_type = filters.curriculum_type;
+      if (filters.status) params.is_active = filters.status === "active";
+      if (filters.grade_level) params.grade_level = filters.grade_level;
+      if (filters.stream) params.stream = filters.stream;
+
+      const { data } = await studentRecordApi.roster(params);
+      if (!data.length) {
+        setMessage("No students match these filters.");
+        setMessageType("warning");
+        return;
+      }
+
+      const gradeName = gradeLevelOptions.find(([id]) => String(id) === String(filters.grade_level))?.[1];
+      const streamName = streamOptions.find(([id]) => String(id) === String(filters.stream))?.[1];
+      const matches = admitClassrooms.filter(
+        (c) => String(c.grade_level) === String(filters.grade_level) && String(c.stream) === String(filters.stream)
+      );
+      const extra = [
+        filters.gender && (filters.gender === "M" ? "Male" : "Female"),
+        filters.curriculum_type,
+        filters.status && (filters.status === "active" ? "Active" : "Inactive"),
+        searchQuery && `"${searchQuery}"`,
+      ].filter(Boolean);
+
+      await downloadStudentListPdf({
+        students: data,
+        title: matches.length === 1 ? "CLASS STUDENT ROSTER" : "STUDENT LIST",
+        info: [
+          ["Class", gradeName || "All classes"],
+          ["Stream", streamName || "All streams"],
+          ["Academic Year", String(admitClassrooms[0]?.academic_year_year || "-")],
+          ["Class Teacher", matches.length === 1 ? matches[0].class_teacher_name || "Unassigned" : "-"],
+          ["Students", String(data.length)],
+          ["Filters", extra.join(", ") || "None"],
+        ],
+      });
+    } catch (err) {
+      console.error("Failed to generate the student list PDF:", err);
+      setMessage("Could not generate the student list PDF.");
+      setMessageType("danger");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   // ---------------- ADD ----------------
   const handleAdmit = async (e) => {
     e.preventDefault();
@@ -340,10 +396,20 @@ export default function AdminStudents() {
           <h1 className="page-title">Students</h1>
           <p className="page-subtitle">Manage all students across the school</p>
         </div>
-        <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
-          <i className="bi bi-plus-lg me-1"></i>
-          Admit Student
-        </button>
+        <div className="d-flex flex-wrap gap-2">
+          {canEditStudents && (
+            <button className="btn btn-outline-primary" onClick={handleDownloadPdf} disabled={downloading || loading}>
+              {downloading
+                ? <span className="spinner-border spinner-border-sm me-1"></span>
+                : <i className="bi bi-file-earmark-pdf me-1"></i>}
+              Download PDF
+            </button>
+          )}
+          <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
+            <i className="bi bi-plus-lg me-1"></i>
+            Admit Student
+          </button>
+        </div>
       </div>
 
       {message && (

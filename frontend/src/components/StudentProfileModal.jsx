@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { studentsApi, studentRecordApi, financeApi, otherPaymentsApi } from "../services/api";
+import {
+  downloadReceiptPdf, printReceiptPdf, downloadFeeStatementPdf, downloadStudentReportCard,
+} from "../utils/studentPdfs";
 
 const kes = (n) => `KES ${Number(n || 0).toLocaleString("en-KE", { maximumFractionDigits: 2 })}`;
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString("en-KE", { day: "2-digit", month: "short", year: "numeric" }) : "-");
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const errText = (e, fallback) => e?.response?.data?.detail || fallback;
 // Display only: "15 Jan 2009 (Age 16)"
 const ageOf = (d) => {
@@ -28,42 +30,6 @@ const TABS = [
   ["receipts", "Payments & Receipts", "bi-receipt"],
   ["academics", "Marks", "bi-journal-check"],
 ];
-
-// Opens a printable receipt. The window is opened before the request so the
-// browser does not block it as a pop-up.
-async function printReceipt(load) {
-  const w = window.open("", "_blank", "width=420,height=720");
-  if (!w) throw new Error("Allow pop-ups to print receipts.");
-  w.document.write("Loading receipt...");
-  let r;
-  try {
-    ({ data: r } = await load());
-  } catch (e) {
-    w.close();
-    throw new Error(errText(e, "Could not load the receipt."));
-  }
-  const rows = [
-    ["Receipt No", r.receipt_no], ["Date", fmtDate(r.paid_at)], ["Student", r.student_name],
-    ["Admission No", r.admission_no], ["Class", r.classroom], ["Method", r.method],
-    ["Reference", r.reference || "-"], ["Received by", r.recorded_by_name],
-  ].map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join("");
-  const lines = (r.allocations || [])
-    .map((a) => `<tr><td>${esc(a.term)}</td><td>${esc(kes(a.amount))}</td></tr>`).join("");
-  w.document.open();
-  w.document.write(`<html><head><title>${esc(r.receipt_no)}</title>
-    <style>body{font-family:Arial,sans-serif;padding:24px;color:#111;font-size:13px}
-    h2{margin:0 0 12px;text-align:center}table{width:100%;border-collapse:collapse;margin-bottom:12px}
-    td{padding:4px 0;border-bottom:1px solid #ddd}td:last-child{text-align:right}
-    .total{font-size:18px;font-weight:700;text-align:right}img{display:block;margin:16px auto;width:130px}</style></head><body>
-    <h2>Payment Receipt</h2><table>${rows}</table><table>${lines}</table>
-    <div class="total">Total: ${esc(kes(r.amount))}</div>
-    ${r.balance != null ? `<div style="text-align:right">Balance: ${esc(kes(r.balance))}</div>` : ""}
-    ${r.qr_code_base64 ? `<img src="data:image/png;base64,${r.qr_code_base64}">` : ""}
-    </body></html>`);
-  w.document.close();
-  w.focus();
-  setTimeout(() => w.print(), 300); // let the QR image render first
-}
 
 const CSS = `
 .sp-overlay{position:fixed;inset:0;z-index:2000;background:rgba(17,22,51,.5);backdrop-filter:blur(3px);
@@ -206,6 +172,8 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
   const [detail, setDetail] = useState(null);
   const [sections, setSections] = useState({});
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(""); // which document is being generated
+  const [nextFee, setNextFee] = useState(""); // optional, shown on report cards
 
   // ---- drag to move (grab the title bar) ----
   const cardRef = useRef(null);
@@ -254,7 +222,7 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
   useEffect(() => {
     currentId.current = show ? studentId : null;
     loaded.current = new Set();
-    setSections({}); setDetail(null); setErr(""); setTab("overview"); setPos({ x: 0, y: 0 });
+    setSections({}); setDetail(null); setErr(""); setBusy(""); setNextFee(""); setTab("overview"); setPos({ x: 0, y: 0 });
     if (!show) return;
     studentsApi.detail(studentId)
       .then(({ data }) => { if (currentId.current === studentId) setDetail(data); })
@@ -278,7 +246,29 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
   const ov = sections.overview;
   const initials = (detail?.full_name || "").split(" ").filter(Boolean).slice(0, 2).map((n) => n[0]).join("");
 
-  const print = (load) => printReceipt(load).catch((e) => setErr(e.message));
+  // Runs one PDF job at a time and shows any problem at the top of the window.
+  const run = async (key, job) => {
+    setBusy(key);
+    setErr("");
+    try {
+      const warning = await job();
+      if (warning) setErr(warning);
+    } catch (e) {
+      console.error("PDF failed:", e);
+      setErr(errText(e, e?.message || "Could not create the PDF."));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const pdfButton = (key, job, icon, text, style = "btn-outline-primary") => (
+    <button type="button" className={`btn btn-sm ${style}`} disabled={!!busy} onClick={() => run(key, job)}>
+      {busy === key
+        ? <span className="spinner-border spinner-border-sm me-1"></span>
+        : <i className={`bi ${icon} me-1`}></i>}
+      {text}
+    </button>
+  );
 
   const loading = (
     <div className="text-center py-4"><span className="spinner-border spinner-border-sm me-2"></span>Loading...</div>
@@ -331,6 +321,10 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
     const s = data.summary;
     return (
       <>
+        <div className="d-flex justify-content-end mb-2">
+          {detail && pdfButton("statement", () => downloadFeeStatementPdf({ student: detail, fees: data }),
+            "bi-file-earmark-pdf", "Download fee statement")}
+        </div>
         <div className="row g-2 mb-3">
           <Stat title="Brought forward (opening)" value={kes(s.opening_balance)} />
           <Stat title="Total charged" value={kes(s.total_charged)} />
@@ -362,11 +356,15 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
     );
   };
 
-  const receiptButton = (load) => (
-    <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => print(load)}>
-      <i className="bi bi-printer"></i> Receipt
-    </button>
-  );
+  const receiptButtons = (key, load) => {
+    const get = async () => (await load()).data;
+    return (
+      <div className="d-flex gap-1 justify-content-end">
+        {pdfButton(`dl-${key}`, async () => downloadReceiptPdf(await get()), "bi-download", "PDF")}
+        {pdfButton(`pr-${key}`, async () => printReceiptPdf(await get()), "bi-printer", "Print", "btn-outline-secondary")}
+      </div>
+    );
+  };
 
   const renderReceipts = () => (
     <>
@@ -382,7 +380,7 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
                   <td>{fmtDate(p.paid_at)}</td><td className="cell-mono">{p.receipt_no || "-"}</td><td>{p.term}</td>
                   <td>{p.method}</td><td className="cell-mono">{p.reference || "-"}</td>
                   <td className="text-end">{kes(p.amount)}</td><td>{p.recorded_by}</td>
-                  <td>{receiptButton(() => financeApi.paymentReceipt(p.id))}</td>
+                  <td>{receiptButtons(`fee-${p.id}`, () => financeApi.paymentReceipt(p.id))}</td>
                 </tr>
               ))}
             </tbody>
@@ -401,7 +399,10 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
                 <tr key={p.id}>
                   <td>{fmtDate(p.paid_at)}</td><td className="cell-mono">{p.receipt_no}</td><td>{p.items}</td>
                   <td>{p.method}</td><td className="text-end">{kes(p.amount)}</td>
-                  <td>{receiptButton(() => otherPaymentsApi.receipt(p.id))}</td>
+                  <td>{receiptButtons(`other-${p.id}`, async () => {
+                    const { data: r } = await otherPaymentsApi.receipt(p.id);
+                    return { data: { ...r, kind: "OTHER" } };
+                  })}</td>
                 </tr>
               ))}
             </tbody>
@@ -414,7 +415,20 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
   // ---------------- ACADEMICS ----------------
   const renderAcademics = () => {
     if (data.years.length === 0) return <Empty text="No enrollment history." />;
-    return data.years.map((y) => (
+    const fee = String(nextFee).trim() === "" || Number(nextFee) < 0 ? null : Number(nextFee);
+    const card = (y, ex, single) => () => downloadStudentReportCard({
+      classroomId: y.classroom_id, enrollmentId: y.enrollment_id,
+      termId: ex.term_id, termNumber: ex.term_number,
+      examId: single ? ex.exam_id : null, examName: ex.exam, nextFee: fee,
+    });
+    const feeInput = (
+      <div className="d-flex justify-content-end align-items-center gap-2 mb-2">
+        <label className="small text-muted mb-0" htmlFor="sp-next-fee">Next term fee on report card (optional)</label>
+        <input id="sp-next-fee" type="number" min="0" className="form-control form-control-sm" style={{ width: 130 }}
+          value={nextFee} onChange={(e) => setNextFee(e.target.value)} placeholder="KES" />
+      </div>
+    );
+    const years = data.years.map((y) => (
       <div key={y.enrollment_id} className="mb-4">
         <div className="d-flex justify-content-between align-items-center border-bottom pb-1 mb-2">
           <h6 className="mb-0 fw-bold">{y.classroom} <span className="text-muted fw-normal">- {y.academic_year}</span></h6>
@@ -430,6 +444,12 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
                 {ex.grade_position ? <> - Overall <strong>{ex.grade_position}/{ex.grade_size}</strong></> : null}
                 {!ex.is_published && <span className="badge badge-neutral ms-2">Unpublished</span>}
               </span>
+            </div>
+            <div className="d-flex flex-wrap justify-content-end gap-1 mb-1">
+              {pdfButton(`exam-${y.enrollment_id}-${ex.exam_id}`, card(y, ex, true),
+                "bi-file-earmark-pdf", "Exam report card", "btn-outline-secondary")}
+              {pdfButton(`term-${y.enrollment_id}-${ex.exam_id}`, card(y, ex, false),
+                "bi-file-earmark-pdf", "Term report card")}
             </div>
             <div className="table-responsive">
               <table className="table table-sm mb-0">
@@ -448,6 +468,7 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
         ))}
       </div>
     ));
+    return <>{feeInput}{years}</>;
   };
 
   const renderers = { fees: renderFees, receipts: renderReceipts, academics: renderAcademics };

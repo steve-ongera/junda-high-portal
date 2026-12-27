@@ -213,6 +213,7 @@ export const studentsApi = {
 
 // Full record shown in the Student Details window
 export const studentRecordApi = {
+  roster: (params) => api.get("/students/roster/", { params }),
   overview: (id) => api.get(`/students/${id}/overview/`),
   fees: (id) => api.get(`/students/${id}/fees/`),
   academics: (id) => api.get(`/students/${id}/academics/`),

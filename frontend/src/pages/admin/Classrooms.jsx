@@ -132,6 +132,19 @@ const principalRemark = (name, mean) => {
   return `The student has attained a pass mark this term. The school administration encourages ${name} to keep up the good work and aim even higher next term.`;
 };
 
+// The title already says the term and year and ends in "EXAMINATION REPORT",
+// so strip those words from the exam's own name to avoid printing them twice.
+const examTitleName = (name) =>
+  String(name || "")
+    .toUpperCase()
+    .replace(/\b((?:OF|MID|END)[\s-]+TERM)\s*(?:\d|I{1,3}|ONE|TWO|THREE)\b/g, "$1")
+    .replace(/\bTERM\s*(\d|I{1,3}|ONE|TWO|THREE)\b/g, " ")
+    .replace(/\b20\d\d\b/g, " ")
+    .replace(/\bEXAM(INATION)?S?\b/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,|:–—-]+|[\s,|:–—-]+$/g, "")
+    .trim() || "END OF TERM";
+
 // Tabs shown on this page - "classrooms" is the landing tab.
 const TABS = [
   { key: "classrooms", label: "All Classrooms", icon: "bi-building" },
@@ -883,7 +896,8 @@ export default function AdminClassrooms() {
     const fmtNum = (v) => String(Number(v));
 
     // -- Subject table sizing --
-    const subjects = resultRow.subjects || [];
+    // Only subjects the student sat for (a mark of 0 still counts as sat).
+    const subjects = (resultRow.subjects || []).filter((s) => s.average != null);
     const n = subjects.length;
     const fontSize = n <= 9 ? 8 : n <= 12 ? 7.5 : n <= 16 ? 7 : 6.5;
     const sumH = 7;
@@ -1182,7 +1196,7 @@ export default function AdminClassrooms() {
     const exam = viewSelectedExam
       ? viewExams.find((e) => String(e.id) === String(viewSelectedExam))
       : null;
-    const examWording = exam ? String(exam.name).toUpperCase() : "END OF TERM";
+    const examWording = exam ? examTitleName(exam.name) : "END OF TERM";
     return {
       termLabel,
       titleText: `${termLabel.toUpperCase()} ${examWording} EXAMINATION REPORT`,
