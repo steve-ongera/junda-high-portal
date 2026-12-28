@@ -11,14 +11,14 @@ import { downloadStudentListPdf } from "../../utils/studentPdfs";
 const Req = () => <span className="text-danger" style={{ color: "red" }}> *</span>;
 
 const emptyAddForm = {
-  first_name: "", last_name: "", email: "", phone_number: "", national_id: "",
-  gender: "M", curriculum_type: "CBC", classroom_id: "", date_of_birth: "", upi_number: "",
+  first_name: "", last_name: "",
+  gender: "M", curriculum_type: "CBC", classroom_id: "", date_of_birth: "",
   // For migrating a student who already has an admission number and
   // a real admission date from a previous system.
   admission_no: "", date_admitted: "",
-  // Optional: total payable this term for a student admitted late in the term.
-  term_fee_override: "",
-  parent_name: "", parent_phone: "", parent_email: "", parent_relationship: "GUARDIAN",
+  // null = use the amount the backend calculates.
+  term_fee_override: null,
+  parent_name: "", parent_phone: "", parent_relationship: "GUARDIAN",
 };
 
 const emptyEditForm = {
@@ -69,6 +69,22 @@ export default function AdminStudents() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [addForm, setAddForm] = useState(emptyAddForm);
   const [addSaving, setAddSaving] = useState(false);
+
+  // Fee preview for the chosen class and admission date.
+  const [feeQuote, setFeeQuote] = useState(null);
+  useEffect(() => {
+    setFeeQuote(null);
+    if (!showAddModal || !addForm.classroom_id) return undefined;
+    let cancelled = false;
+    const params = { classroom_id: addForm.classroom_id };
+    if (addForm.date_admitted) params.date_admitted = addForm.date_admitted;
+    studentsApi.feeQuote(params)
+      .then(({ data }) => { if (!cancelled) setFeeQuote(data); })
+      .catch(() => {
+        if (!cancelled) setFeeQuote({ amount: null, detail: "Could not calculate the fee. It will be calculated on save." });
+      });
+    return () => { cancelled = true; };
+  }, [showAddModal, addForm.classroom_id, addForm.date_admitted]);
 
   // ---- View window ----
   const [viewId, setViewId] = useState(null);
@@ -250,14 +266,14 @@ export default function AdminStudents() {
         date_of_birth: addForm.date_of_birth || null,
         admission_no: addForm.admission_no.trim(),
         date_admitted: addForm.date_admitted || null,
-        // Blank = use the full fee structure amount for the term.
+        // Not edited (or cleared) = the backend calculates it.
         term_fee_override: addForm.term_fee_override === "" ? null : addForm.term_fee_override,
       };
       const { data } = await studentsApi.admit(payload);
       setMessage(
         `Admitted successfully. Admission No / login username: ${data.admission_no}` +
         (data.current_classroom ? ` — enrolled in ${data.current_classroom}` : "") +
-        (data.guardian ? ` — guardian ${data.guardian.name} linked${data.guardian.email ? ` (${data.guardian.email})` : ""}` : "")
+        (data.guardian ? ` — guardian ${data.guardian.name} linked` : "")
       );
       setMessageType("success");
       setShowAddModal(false);
@@ -656,29 +672,6 @@ export default function AdminStudents() {
                 value={addForm.last_name}
                 onChange={(e) => setAddForm({ ...addForm, last_name: e.target.value })} />
             </div>
-            <div className="col-md-6">
-              <label className="form-label">Email<Req /></label>
-              <input type="email" className="form-control" required
-                value={addForm.email}
-                onChange={(e) => setAddForm({ ...addForm, email: e.target.value })} />
-            </div>
-            <div className="col-md-6">
-              <label className="form-label">Phone Number<Req /></label>
-              <input className="form-control" required
-                value={addForm.phone_number}
-                onChange={(e) => setAddForm({ ...addForm, phone_number: e.target.value })} />
-            </div>
-            <div className="col-md-6">
-              <label className="form-label">National ID / Birth No<Req /></label>
-              <input className="form-control" required
-                value={addForm.national_id}
-                onChange={(e) => setAddForm({ ...addForm, national_id: e.target.value })} />
-            </div>
-            <div className="col-md-6">
-              <label className="form-label">UPI / NEMIS No (optional)</label>
-              <input className="form-control" value={addForm.upi_number}
-                onChange={(e) => setAddForm({ ...addForm, upi_number: e.target.value })} />
-            </div>
             <div className="col-md-4">
               <label className="form-label">Gender<Req /></label>
               <select className="form-select" required value={addForm.gender}
@@ -716,21 +709,15 @@ export default function AdminStudents() {
                 type="date"
                 className="form-control"
                 value={addForm.date_admitted}
-                onChange={(e) => setAddForm({ ...addForm, date_admitted: e.target.value })}
+                onChange={(e) => setAddForm({ ...addForm, date_admitted: e.target.value, term_fee_override: null })}
               />
             </div>
-            <div className="col-12">
-              <div className="form-text" style={{ fontSize: "var(--fs-xs)" }}>
-                Leave both blank for a brand-new admission — the admission number auto-generates and
-                today's date is used, exactly as before. Only fill these in when migrating a student
-                who was already admitted under your previous system and already has these on record.
-              </div>
-            </div>
+            
 
             <div className="col-md-12">
               <label className="form-label">Classroom<Req /></label>
               <select className="form-select" required value={addForm.classroom_id}
-                onChange={(e) => setAddForm({ ...addForm, classroom_id: e.target.value })}>
+                onChange={(e) => setAddForm({ ...addForm, classroom_id: e.target.value, term_fee_override: null })}>
                 <option value="">Select...</option>
                 {admitClassrooms.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -744,22 +731,26 @@ export default function AdminStudents() {
             </div>
 
             <div className="col-md-6">
-              <label className="form-label">Amount Payable This Term (KES, optional)</label>
+              <label className="form-label">Amount Payable This Term (KES)</label>
               <input
                 type="number"
-                min="1"
+                min="0"
                 step="0.01"
                 className="form-control"
-                placeholder="Leave blank for the full term fee"
-                value={addForm.term_fee_override}
+                placeholder={addForm.classroom_id ? "" : "Select a classroom first"}
+                value={addForm.term_fee_override ?? feeQuote?.amount ?? ""}
                 onChange={(e) => setAddForm({ ...addForm, term_fee_override: e.target.value })}
               />
             </div>
             <div className="col-md-6 d-flex align-items-end">
               <div className="form-text" style={{ fontSize: "var(--fs-xs)" }}>
-                For a student joining late in the term: enter the total they should pay
-                (e.g. admission fee 2,000 + school fees 6,500 = 8,500). Leave blank to
-                charge the full fee structure amount. Next term is billed normally.
+                {feeQuote?.detail || "Calculated automatically. You can change it."}
+                {addForm.term_fee_override !== null && feeQuote?.amount != null && (
+                  <button type="button" className="btn btn-link btn-sm p-0 ms-2"
+                    onClick={() => setAddForm({ ...addForm, term_fee_override: null })}>
+                    Use calculated amount
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -773,14 +764,14 @@ export default function AdminStudents() {
                 value={addForm.parent_name}
                 onChange={(e) => setAddForm({ ...addForm, parent_name: e.target.value })} />
             </div>
-            <div className="col-md-3">
+            <div className="col-md-4">
               <label className="form-label">Parent/Guardian Phone<Req /></label>
               <input className="form-control" required
                 placeholder="07XXXXXXXX"
                 value={addForm.parent_phone}
                 onChange={(e) => setAddForm({ ...addForm, parent_phone: e.target.value })} />
             </div>
-            <div className="col-md-2">
+            <div className="col-md-3">
               <label className="form-label">Relationship<Req /></label>
               <select className="form-select" required value={addForm.parent_relationship}
                 onChange={(e) => setAddForm({ ...addForm, parent_relationship: e.target.value })}>
@@ -789,26 +780,9 @@ export default function AdminStudents() {
                 <option value="GUARDIAN">Guardian</option>
               </select>
             </div>
-            <div className="col-md-2">
-              <label className="form-label">Parent/Guardian Email (optional)</label>
-              <input type="email" className="form-control"
-                placeholder="optional"
-                value={addForm.parent_email}
-                onChange={(e) => setAddForm({ ...addForm, parent_email: e.target.value })} />
-            </div>
-            <div className="col-12">
-              <div className="form-text" style={{ fontSize: "var(--fs-xs)" }}>
-                If this phone number already belongs to a registered parent (e.g. an older sibling),
-                the student is linked to that existing parent account instead of creating a duplicate.
-                An email entered here fills in a blank one on that existing account, but never overwrites one already on file.
-              </div>
-            </div>
+            
           </div>
 
-          <p className="text-muted-soft mt-3" style={{ fontSize: "var(--fs-xs)" }}>
-            When left blank, the admission number is generated automatically and used as the student's
-            login username. The initial password for every new student is always <strong>password123</strong>.
-          </p>
           <div className="mt-3 d-flex gap-2 justify-content-end">
             <button type="button" className="btn btn-secondary" onClick={() => setShowAddModal(false)}>Cancel</button>
             <button className="btn btn-success" type="submit" disabled={addSaving}>

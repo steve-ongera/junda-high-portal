@@ -400,6 +400,14 @@ class GradeLevelViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelViewSet
     filterset_fields = ["curriculum_type", "education_level"]
     filter_backends = [DjangoFilterBackend]
 
+    @action(detail=False, methods=["post"])
+    def setup_school(self, request):
+        """POST /grade-levels/setup_school/ {term} -> adds Playgroup to Grade 12 (CBC)."""
+        term = models.Term.objects.filter(pk=request.data.get("term") or None).first()
+        if not term:
+            return Response({"detail": "Choose the term the CBC grading starts from."}, status=400)
+        return Response(services.setup_cbc_school(term, request.user))
+
     @action(detail=True, methods=["get"], url_path="results")
     def results(self, request, pk=None):
         """
@@ -1465,6 +1473,18 @@ class StudentProfileViewSet(utils.BlockDestructiveDeleteMixin, viewsets.ModelVie
 class AdmitStudentView(generics.CreateAPIView):
     serializer_class = serializers.StudentEnrollSerializer
     permission_classes = [utils.IsAdminOrSecretary]
+
+    def get(self, request, *args, **kwargs):
+        """Fee preview for the admit form: ?classroom_id=&date_admitted="""
+        try:
+            classroom = models.ClassRoom.objects.select_related("grade_level").get(
+                pk=request.query_params.get("classroom_id")
+            )
+            raw = request.query_params.get("date_admitted")
+            admitted_on = date.fromisoformat(raw) if raw else None
+        except (models.ClassRoom.DoesNotExist, ValueError, TypeError):
+            return Response({"detail": "Choose a classroom and a valid date."}, status=400)
+        return Response(services.admission_fee_quote(classroom.grade_level, admitted_on))
 
     def create(self, request, *args, **kwargs):
         school = models.School.objects.first()
@@ -5314,3 +5334,34 @@ class FinanceReportView(APIView):
             months.append(row)
         totals = {k: round(sum(r[k] for r in months), 2) for k in months[0] if k != "month"}
         return Response({"year": year, "months": months, "totals": totals})
+
+
+# ---------------------------------------------------------------------------
+# AUDIT TRAIL (read only)
+# ---------------------------------------------------------------------------
+class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
+    """GET /audit-logs/?action=&model_name=&date_from=&date_to=&search="""
+    queryset = models.AuditLog.objects.all()
+    serializer_class = serializers.AuditLogSerializer
+    permission_classes = [utils.IsAdminOnly]
+    pagination_class = LoginAttemptPagination
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter]
+    filterset_fields = ["action", "model_name", "user"]
+    search_fields = ["user_name", "object_repr", "model_name", "ip_address", "path", "browser", "device_type"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        date_from = parse_date_param(self.request.query_params.get("date_from"))
+        date_to = parse_date_param(self.request.query_params.get("date_to"))
+        if date_from:
+            qs = qs.filter(created_at__date__gte=date_from)
+        if date_to:
+            qs = qs.filter(created_at__date__lte=date_to)
+        return qs
+
+    @action(detail=False, methods=["get"])
+    def areas(self, request):
+        """The record types that appear in the log, for the filter dropdown."""
+        names = models.AuditLog.objects.exclude(model_name="").order_by("model_name") \
+            .values_list("model_name", flat=True).distinct()
+        return Response(list(names))

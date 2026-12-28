@@ -7,6 +7,7 @@ import Modal from "../../components/Modal";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import logoImage from "../../assets/junda_high_logo.svg";
+import { cbcPrincipalRemark, cbcSubjectRemark, cbcTeacherRemark, isCbc, isPrePrimary, levelLabel, EDUCATION_LEVELS } from "../../utils/cbc";
 
 const emptyFilters = { grade_level: "", stream: "", academic_year: "" };
 
@@ -184,6 +185,11 @@ export default function AdminClassrooms() {
   const [classForm, setClassForm] = useState({ grade_level: "", stream: "", academic_year: "" });
   const [formSaving, setFormSaving] = useState(false);
 
+  // ---- One-click Playgroup to Grade 12 setup ----
+  const [allTerms, setAllTerms] = useState([]);
+  const [setupTerm, setSetupTerm] = useState("");
+  const [settingUp, setSettingUp] = useState(false);
+
   // ---- Bulk create form ----
   const [bulkForm, setBulkForm] = useState({ academic_year: "", grade_level_ids: [], stream_ids: [] });
   const [bulkSaving, setBulkSaving] = useState(false);
@@ -285,6 +291,32 @@ export default function AdminClassrooms() {
   };
 
   useEffect(() => { loadStaticData(); }, []);
+
+  useEffect(() => {
+    calendarApi.terms()
+      .then(({ data }) => setAllTerms(data.results ?? data))
+      .catch(() => setAllTerms([]));
+  }, []);
+
+  const setupSchool = async () => {
+    if (!window.confirm("Add Playgroup to Grade 12 (CBC) with their learning areas and grading? Nothing you already have is deleted.")) return;
+    setSettingUp(true);
+    setMessage("");
+    try {
+      const { data } = await academicsApi.setupSchool(setupTerm);
+      await loadStaticData();
+      setMessage(
+        `Added ${data.grades} grade(s), ${data.subjects} learning area(s), ${data.offerings} offering(s) and ${data.grading_scales} grading scale(s).` +
+        (data.skipped_grades.length ? ` Subjects left as they were for: ${data.skipped_grades.join(", ")}.` : "")
+      );
+      setMessageType("success");
+    } catch (err) {
+      setMessage(err.response?.data?.detail || "Could not set up the CBC classes.");
+      setMessageType("danger");
+    } finally {
+      setSettingUp(false);
+    }
+  };
 
   // ---------------- ADD GRADE / STREAM / SINGLE CLASSROOM ----------------
   const addGradeLevel = async (e) => {
@@ -862,6 +894,8 @@ export default function AdminClassrooms() {
     const hasMarks = resultRow.has_marks && resultRow.average_marks != null;
     const mean = hasMarks ? resultRow.average_marks : null;
     const name = firstNameOf(resultRow.full_name);
+    const cbc = isCbc(classroom);
+    const early = isPrePrimary(classroom); // shows levels only, no marks
 
     // -- Bottom block (signatures + stamp) and footer, pinned to the page bottom --
     const footerLineY = pageHeight - 14;          // thin line above the footer text
@@ -880,8 +914,10 @@ export default function AdminClassrooms() {
       const lines = doc.splitTextToSize(text, cw - 8);
       return { lines, h: 10 + lines.length * 3.5 + 2.5 };
     };
-    const ctRemark = measureRemark(classTeacherRemark(name, mean));
-    const prRemark = measureRemark(principalRemark(name, mean));
+    const ctRemark = measureRemark(
+      cbc ? cbcTeacherRemark(name, hasMarks ? resultRow.overall_grade : null) : classTeacherRemark(name, mean)
+    );
+    const prRemark = measureRemark(cbc ? cbcPrincipalRemark(name) : principalRemark(name, mean));
 
     // -- Grading scale block (the scale actually used for this term) --
     const scaleBands = gradingScale?.bands || [];
@@ -901,8 +937,9 @@ export default function AdminClassrooms() {
     const n = subjects.length;
     const fontSize = n <= 9 ? 8 : n <= 12 ? 7.5 : n <= 16 ? 7 : 6.5;
     const sumH = 7;
+    const summaryRows = cbc ? 1 : 2; // CBC learners are not ranked
     const fixedBelow =
-      6 + sumH * 2 + 5 +   // gap + summary (2 rows) + gap
+      6 + sumH * summaryRows + 5 +   // gap + summary (2 rows) + gap
       feeH + 5 +           // fee statement + gap
       (scaleH ? scaleH + 4 : 0) +   // grading scale + gap
       ctRemark.h + 4 +     // class teacher remarks + gap
@@ -920,7 +957,7 @@ export default function AdminClassrooms() {
         s.subject,
         s.average != null ? String(s.average) : "-",
         s.grade || "-",
-        subjectRemark(s.average),
+        cbc ? cbcSubjectRemark(s.grade) : subjectRemark(s.average),
         teacherNames && teacherNames.length ? teacherNames.join(" / ") : "-",
       ];
     });
@@ -930,8 +967,10 @@ export default function AdminClassrooms() {
 
     autoTable(doc, {
       startY: y,
-      head: [["No", "Subject", "Marks\n/100", "Grade", "Teacher's Remarks", "Teacher"]],
-      body,
+      head: [early
+        ? ["No", "Learning Area", "Level", "Teacher's Remarks", "Teacher"]
+        : ["No", cbc ? "Learning Area" : "Subject", "Marks\n/100", cbc ? "Level" : "Grade", "Teacher's Remarks", "Teacher"]],
+      body: early ? body.map((r) => r.filter((_, i) => i !== 2)) : body,
       theme: "grid",
       margin: { left: M, right: M },
       styles: {
@@ -954,51 +993,61 @@ export default function AdminClassrooms() {
         cellPadding: { top: 1, bottom: 1, left: 1.6, right: 1.6 },
       },
       alternateRowStyles: { fillColor: grey },
-      columnStyles: {
-        0: { cellWidth: colNo, halign: "center" },
-        1: { cellWidth: colSubject },
-        2: { cellWidth: colMarks, halign: "center" },
-        3: { cellWidth: colGrade, halign: "center", fontStyle: "bold" },
-        4: { cellWidth: colRemarks, fontSize: Math.max(5.8, fontSize - 1) },
-        5: { cellWidth: colTeacher, fontSize: Math.max(5.8, fontSize - 0.5) },
-      },
+      columnStyles: Object.fromEntries([
+        { cellWidth: colNo, halign: "center" },
+        { cellWidth: colSubject },
+        ...(early ? [] : [{ cellWidth: colMarks, halign: "center" }]),
+        { cellWidth: colGrade, halign: "center", fontStyle: "bold" },
+        { cellWidth: colRemarks + (early ? colMarks : 0), fontSize: Math.max(5.8, fontSize - 1) },
+        { cellWidth: colTeacher, fontSize: Math.max(5.8, fontSize - 0.5) },
+      ].map((style, i) => [i, style])),
       didParseCell: (d) => {
-        if (d.section === "head" && [0, 2, 3].includes(d.column.index)) d.cell.styles.halign = "center";
+        if (d.section === "head" && (early ? [0, 2] : [0, 2, 3]).includes(d.column.index)) d.cell.styles.halign = "center";
       },
     });
 
     y = doc.lastAutoTable.finalY + 6;
 
-    // ---- Summary: Total Marks / Mean Score / Mean Grade ----
-    const w1 = 28, v1 = 66, w2 = 28, v2 = 22, w3 = 26;
-    const v3 = cw - w1 - v1 - w2 - v2 - w3;
-    let x = M;
-    drawCell(x, y, w1, sumH, "Total Marks", { bold: true, fill: true }); x += w1;
-    drawCell(x, y, v1, sumH, hasMarks ? resultRow.total_marks : "-", { align: "center" }); x += v1;
-    drawCell(x, y, w2, sumH, "Mean Score", { bold: true, fill: true }); x += w2;
-    drawCell(x, y, v2, sumH, hasMarks ? resultRow.average_marks : "-", { align: "center" }); x += v2;
-    drawCell(x, y, w3, sumH, "Mean Grade", { bold: true, fill: true }); x += w3;
-    drawCell(x, y, v3, sumH, resultRow.overall_grade || "-", { align: "center", bold: true });
-    y += sumH;
+    // ---- Summary ----
+    if (cbc) {
+      // performance level only: no totals, means or positions
+      drawCell(M, y, 36, sumH, "Overall Level", { bold: true, fill: true });
+      drawCell(M + 36, y, cw - 36 - 40 - 20, sumH, hasMarks ? levelLabel(resultRow.overall_grade) : "-", { align: "center", bold: true });
+      drawCell(M + cw - 60, y, 40, sumH, "Learning Areas", { bold: true, fill: true });
+      drawCell(M + cw - 20, y, 20, sumH, n, { align: "center" });
+      y += sumH + 5;
+    } else {
+      // ---- Summary: Total Marks / Mean Score / Mean Grade ----
+      const w1 = 28, v1 = 66, w2 = 28, v2 = 22, w3 = 26;
+      const v3 = cw - w1 - v1 - w2 - v2 - w3;
+      let x = M;
+      drawCell(x, y, w1, sumH, "Total Marks", { bold: true, fill: true }); x += w1;
+      drawCell(x, y, v1, sumH, hasMarks ? resultRow.total_marks : "-", { align: "center" }); x += v1;
+      drawCell(x, y, w2, sumH, "Mean Score", { bold: true, fill: true }); x += w2;
+      drawCell(x, y, v2, sumH, hasMarks ? resultRow.average_marks : "-", { align: "center" }); x += v2;
+      drawCell(x, y, w3, sumH, "Mean Grade", { bold: true, fill: true }); x += w3;
+      drawCell(x, y, v3, sumH, resultRow.overall_grade || "-", { align: "center", bold: true });
+      y += sumH;
 
-    // ---- Second summary row: Class Position + Overall (grade-wide) Position ----
-    drawCell(M, y, w1, sumH, "Class Position", { bold: true, fill: true });
-    drawCell(
-      M + w1, y, v1, sumH,
-      resultRow.class_position != null
-        ? `${resultRow.class_position} out of ${resultRow.class_size ?? "-"}`
-        : "-",
-      { align: "center" }
-    );
-    drawCell(M + w1 + v1, y, w2, sumH, "Overall Position", { bold: true, fill: true });
-    drawCell(
-      M + w1 + v1 + w2, y, cw - w1 - v1 - w2, sumH,
-      resultRow.overall_position != null
-        ? `${resultRow.overall_position} out of ${resultRow.overall_size ?? "-"} (${classroom.grade_level_name}, all streams)`
-        : "-",
-      { align: "center" }
-    );
-    y += sumH + 5;
+      // ---- Second summary row: Class Position + Overall (grade-wide) Position ----
+      drawCell(M, y, w1, sumH, "Class Position", { bold: true, fill: true });
+      drawCell(
+        M + w1, y, v1, sumH,
+        resultRow.class_position != null
+          ? `${resultRow.class_position} out of ${resultRow.class_size ?? "-"}`
+          : "-",
+        { align: "center" }
+      );
+      drawCell(M + w1 + v1, y, w2, sumH, "Overall Position", { bold: true, fill: true });
+      drawCell(
+        M + w1 + v1 + w2, y, cw - w1 - v1 - w2, sumH,
+        resultRow.overall_position != null
+          ? `${resultRow.overall_position} out of ${resultRow.overall_size ?? "-"} (${classroom.grade_level_name}, all streams)`
+          : "-",
+        { align: "center" }
+      );
+      y += sumH + 5;
+    }
 
     // ---- FEE STATEMENT: balance + next-term fee only ----
     const feeLabelW = 30;
@@ -1057,7 +1106,7 @@ export default function AdminClassrooms() {
         doc.text(String(b.grade), bx + bw / 2, by + 3.8, { align: "center" });
         doc.setFont("helvetica", "normal");
         doc.setFontSize(5.5);
-        doc.text(`${fmtNum(b.min)}-${fmtNum(b.max)}`, bx + bw / 2, by + 7.3, { align: "center" });
+        doc.text(early ? levelLabel(b.grade) : `${fmtNum(b.min)}-${fmtNum(b.max)}`, bx + bw / 2, by + 7.3, { align: "center" });
       });
 
       if (subjNote) {
@@ -1199,7 +1248,7 @@ export default function AdminClassrooms() {
     const examWording = exam ? examTitleName(exam.name) : "END OF TERM";
     return {
       termLabel,
-      titleText: `${termLabel.toUpperCase()} ${examWording} EXAMINATION REPORT`,
+      titleText: `${termLabel.toUpperCase()} ${examWording} ${isCbc(viewClassroom) ? "ASSESSMENT" : "EXAMINATION"} REPORT`,
     };
   };
 
@@ -1737,6 +1786,32 @@ export default function AdminClassrooms() {
       {/* ---------------- TAB: ADD GRADE / STREAM / CLASSROOM ---------------- */}
       {activeTab === "setup" && (
         <div role="tabpanel" className="row g-3">
+          <div className="col-12">
+            <div className="card p-3">
+              <h6 className="mb-1" style={{ fontWeight: 700, color: "var(--ink-900)" }}>
+                <i className="bi bi-magic me-2" style={{ color: "var(--blue-700)" }}></i>
+                Set up Playgroup to Grade 12 (CBC)
+              </h6>
+              <p className="text-muted-soft mb-2" style={{ fontSize: "var(--fs-xs)" }}>
+                Adds any missing grades, learning areas and CBC grading. Form classes, students and past results are not changed.
+                Then use Bulk Create to open the streams for the year.
+              </p>
+              <div className="d-flex flex-wrap gap-2">
+                <select className="form-select form-select-sm" style={{ width: "auto" }} value={setupTerm}
+                  onChange={(e) => setSetupTerm(e.target.value)}>
+                  <option value="">CBC grading starts from...</option>
+                  {allTerms.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      Term {t.term_number} {t.academic_year_label ?? String(t.start_date || "").slice(0, 4)}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className="btn btn-primary btn-sm" disabled={!setupTerm || settingUp} onClick={setupSchool}>
+                  {settingUp ? "Setting up..." : "Set up classes"}
+                </button>
+              </div>
+            </div>
+          </div>
           <div className="col-md-4">
             <div className="card p-3 h-100">
               <h6 className="mb-3" style={{ fontWeight: 700, color: "var(--ink-900)" }}>
@@ -1764,8 +1839,9 @@ export default function AdminClassrooms() {
                   value={gradeForm.education_level}
                   onChange={(e) => setGradeForm({ ...gradeForm, education_level: e.target.value })}
                 >
-                  <option value="JSS">Junior Secondary</option>
-                  <option value="SSS">Senior Secondary</option>
+                  {EDUCATION_LEVELS.map((l) => (
+                    <option key={l.value} value={l.value}>{l.label}</option>
+                  ))}
                   <option value="LEGACY">Secondary (8-4-4)</option>
                 </select>
                 <input
@@ -1892,6 +1968,21 @@ export default function AdminClassrooms() {
                   >
                     {bulkForm.grade_level_ids.length === gradeLevels.length ? "Clear all" : "Select all"}
                   </button>
+                </div>
+                <div className="d-flex flex-wrap gap-1 mt-1">
+                  {EDUCATION_LEVELS.filter((l) => gradeLevels.some((g) => g.education_level === l.value)).map((l) => (
+                    <button key={l.value} type="button" className="btn btn-sm btn-outline-secondary"
+                      style={{ fontSize: "var(--fs-xs)" }}
+                      onClick={() => setBulkForm((prev) => ({
+                        ...prev,
+                        grade_level_ids: [...new Set([
+                          ...prev.grade_level_ids,
+                          ...gradeLevels.filter((g) => g.education_level === l.value).map((g) => g.id),
+                        ])],
+                      }))}>
+                      + {l.short}
+                    </button>
+                  ))}
                 </div>
                 <div className="border rounded p-2 mt-1" style={{ maxHeight: "160px", overflowY: "auto" }}>
                   {gradeLevels.length === 0 && (
@@ -2219,11 +2310,11 @@ export default function AdminClassrooms() {
 
               {viewSelectedTerm && !viewResultsLoading && (
                 <p className="text-muted-soft mb-2" style={{ fontSize: "var(--fs-xs)" }}>
-                  Ranking based on: <strong>{currentExamLabel()}</strong>
+                  {isCbc(viewClassroom) ? "Results" : "Ranking"} based on: <strong>{currentExamLabel()}</strong>
                   {viewExams.length === 0 && " — no exams configured yet for this grade/term."}
                   {viewClassroom.is_promoted && viewExams.length > 0 &&
                     ` — showing the ${viewClassroom.academic_year_year} cohort, including students since promoted.`}
-                  {viewResults?.overall_size
+                  {viewResults?.overall_size && !isCbc(viewClassroom)
                     ? ` Overall position is across all ${viewClassroom.grade_level_name} streams (${viewResults.overall_size} students).`
                     : ""}
                   {viewResults?.grading_scale?.name
@@ -2246,25 +2337,28 @@ export default function AdminClassrooms() {
                   <table className="table table-sm table-hover mb-0">
                     <thead>
                       <tr>
-                        <th style={{ width: "60px" }}>Class Pos</th>
-                        <th style={{ width: "70px" }}>Overall Pos</th>
+                        {!isCbc(viewClassroom) && <th style={{ width: "60px" }}>Class Pos</th>}
+                        {!isCbc(viewClassroom) && <th style={{ width: "70px" }}>Overall Pos</th>}
                         <th>Admission No</th>
                         <th>Name</th>
                         <th>Status</th>
-                        <th>Average %</th>
-                        <th>Total Marks</th>
-                        <th>Grade</th>
-                        <th>Points</th>
-                        <th>Remark</th>
+                        {!isPrePrimary(viewClassroom) && <th>Average %</th>}
+                        {!isCbc(viewClassroom) && <th>Total Marks</th>}
+                        <th>{isCbc(viewClassroom) ? "Level" : "Grade"}</th>
+                        {!isCbc(viewClassroom) && <th>Points</th>}
+                        {!isCbc(viewClassroom) && <th>Remark</th>}
                         <th>Fee Balance</th>
                         <th style={{ width: "90px" }}>Report</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {viewResults.results.map((r) => (
+                      {(isCbc(viewClassroom)
+                        ? [...viewResults.results].sort((a, b) => a.full_name.localeCompare(b.full_name))
+                        : viewResults.results
+                      ).map((r) => (
                         <tr key={r.enrollment_id}>
-                          <td style={{ fontWeight: 700 }}>{r.class_position ?? "-"}</td>
-                          <td style={{ fontWeight: 700 }}>{r.overall_position ?? "-"}</td>
+                          {!isCbc(viewClassroom) && <td style={{ fontWeight: 700 }}>{r.class_position ?? "-"}</td>}
+                          {!isCbc(viewClassroom) && <td style={{ fontWeight: 700 }}>{r.overall_position ?? "-"}</td>}
                           <td>{r.admission_no}</td>
                           <td>{r.full_name}</td>
                           <td>
@@ -2274,17 +2368,19 @@ export default function AdminClassrooms() {
                               </span>
                             ) : "-"}
                           </td>
-                          <td>{r.average_marks != null ? `${r.average_marks}%` : "-"}</td>
-                          <td>{r.total_marks != null ? r.total_marks : "-"}</td>
-                          <td>{r.overall_grade || "-"}</td>
-                          <td>{r.average_points ?? "-"}</td>
-                          <td>
-                            {r.has_marks ? (
-                              <span className="badge badge-neutral">{r.remark}</span>
-                            ) : (
-                              <span className="text-muted-soft">{r.remark}</span>
-                            )}
-                          </td>
+                          {!isPrePrimary(viewClassroom) && <td>{r.average_marks != null ? `${r.average_marks}%` : "-"}</td>}
+                          {!isCbc(viewClassroom) && <td>{r.total_marks != null ? r.total_marks : "-"}</td>}
+                          <td>{isCbc(viewClassroom) ? levelLabel(r.overall_grade) : r.overall_grade || "-"}</td>
+                          {!isCbc(viewClassroom) && <td>{r.average_points ?? "-"}</td>}
+                          {!isCbc(viewClassroom) && (
+                            <td>
+                              {r.has_marks ? (
+                                <span className="badge badge-neutral">{r.remark}</span>
+                              ) : (
+                                <span className="text-muted-soft">{r.remark}</span>
+                              )}
+                            </td>
+                          )}
                           <td>
                             <span className={`badge ${feeBadgeClass(r.fee_balance)}`} title={feeLabel(r.fee_balance)}>
                               {feeLabel(r.fee_balance)}

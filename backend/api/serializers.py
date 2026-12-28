@@ -210,6 +210,7 @@ class ClassRoomSerializer(serializers.ModelSerializer):
     grade_level_name = serializers.CharField(source="grade_level.name", read_only=True)
     curriculum_type = serializers.CharField(source="grade_level.curriculum_type", read_only=True)
     curriculum_display = serializers.CharField(source="grade_level.get_curriculum_type_display", read_only=True)
+    education_level = serializers.CharField(source="grade_level.education_level", read_only=True)
     stream_name = serializers.CharField(source="stream.name", read_only=True)
     class_teacher_name = serializers.CharField(source="class_teacher.get_full_name", read_only=True)
     student_count = serializers.SerializerMethodField()
@@ -288,9 +289,9 @@ class StudentEnrollSerializer(serializers.Serializer):
     # school fees 6,500 = 8,500). Blank = full fee structure amount.
     term_fee_override = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False, allow_null=True,
-        min_value=Decimal("1"),
-        help_text="Optional. Total amount payable this term for a student admitted late "
-                  "in the term. Leave blank to use the full fee structure amount.",
+        min_value=Decimal("0"),
+        help_text="Optional. Total amount payable this term. Leave blank to calculate it "
+                  "from the fee structure and the admission date.",
     )
 
     parent_name = serializers.CharField(required=False, allow_blank=True)
@@ -380,6 +381,10 @@ class StudentEnrollSerializer(serializers.Serializer):
 
         current_term = models.Term.objects.filter(is_current=True).first()
         if current_term:
+            if term_fee_override is None:
+                term_fee_override = services.admission_fee_quote(
+                    classroom.grade_level, date_admitted
+                )["amount"]
             try:
                 services.generate_invoice(
                     enrollment, current_term, custom_term_charge=term_fee_override
@@ -567,7 +572,11 @@ class StudentProfileDetailSerializer(serializers.ModelSerializer):
             user = instance.user
             for field in ("email", "first_name", "last_name", "phone_number", "national_id"):
                 if field in user_data:
-                    setattr(user, field, user_data[field])
+                    value = user_data[field]
+                    # national_id is unique: store "no ID" as NULL, never "".
+                    if field == "national_id":
+                        value = value or None
+                    setattr(user, field, value)
             user.save()
 
         new_classroom = validated_data.pop("classroom_id", None)
@@ -1698,3 +1707,13 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
         if attrs["end_date"] < attrs["start_date"]:
             raise serializers.ValidationError({"detail": "The end date is before the start date."})
         return attrs
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    action_label = serializers.CharField(source="get_action_display", read_only=True)
+
+    class Meta:
+        model = models.AuditLog
+        fields = ["id", "created_at", "user_name", "user_role", "action", "action_label", "model_name",
+                  "object_id", "object_repr", "changes", "ip_address", "device_type", "browser", "os_name",
+                  "user_agent", "method", "path", "status_code"]

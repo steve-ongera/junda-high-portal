@@ -107,10 +107,7 @@ export default function PrincipalDashboard() {
             across the school.
           </p>
         </div>
-        <span className="badge badge-neutral" style={{ fontSize: "0.85rem", padding: "0.4rem 0.8rem" }}>
-          <i className="bi bi-calendar3 me-1"></i>
-          Current Term
-        </span>
+        
       </div>
 
       {/* Stat Cards */}

@@ -37,6 +37,16 @@ const TEMPLATES = {
     [30, 34.99, "D-", 2, "Weak"],
     [0, 29.99, "E", 1, "Needs Improvement"],
   ],
+  "CBC Junior/Senior (8 levels)": [
+    [90, 100, "EE1", 8, "Exceeding Expectation"],
+    [75, 89.99, "EE2", 7, "Exceeding Expectation"],
+    [58, 74.99, "ME1", 6, "Meeting Expectation"],
+    [41, 57.99, "ME2", 5, "Meeting Expectation"],
+    [31, 40.99, "AE1", 4, "Approaching Expectation"],
+    [21, 30.99, "AE2", 3, "Approaching Expectation"],
+    [11, 20.99, "BE1", 2, "Below Expectation"],
+    [0, 10.99, "BE2", 1, "Below Expectation"],
+  ],
   "CBC (4 levels)": [
     [75, 100, "EE", 4, "Exceeding Expectation"],
     [50, 74.99, "ME", 3, "Meeting Expectation"],
@@ -55,6 +65,15 @@ const toBands = (rows) =>
       remark,
     })
   );
+
+const templateFor = (grade, curriculum) => {
+  if (curriculum !== "CBC") return "8-4-4 (12 points)";
+  return ["JSS", "SSS"].includes(grade?.education_level) ? "CBC Junior/Senior (8 levels)" : "CBC (4 levels)";
+};
+
+// true while the bands are still an untouched template
+const isTemplate = (bands) =>
+  Object.values(TEMPLATES).some((rows) => JSON.stringify(toBands(rows)) === JSON.stringify(bands));
 
 const blankBand = () => ({
   min_percentage: "",
@@ -544,7 +563,9 @@ function ScaleForm({
   );
   const curriculum = grade ? grade.curriculum_type : form.curriculum_type;
   const subjectOptions = subjects.filter(
-    (s) => s.curriculum_type === curriculum
+    (s) =>
+      s.curriculum_type === curriculum &&
+      (!grade || !s.education_levels?.length || s.education_levels.includes(grade.education_level))
   );
   const openTerms = terms.filter((t) => t.end_date >= today);
   const termLabel = (t) =>
@@ -630,9 +651,14 @@ function ScaleForm({
             <select
               className="form-select"
               value={form.grade_level}
-              onChange={(e) =>
-                set({ grade_level: e.target.value, subject: "" })
-              }
+              onChange={(e) => {
+                const next = grades.find((g) => String(g.id) === e.target.value);
+                const patch = { grade_level: e.target.value, subject: "" };
+                // a new, unedited scale follows the chosen class
+                if (!form.id && next && isTemplate(form.bands))
+                  patch.bands = toBands(TEMPLATES[templateFor(next, next.curriculum_type)]);
+                set(patch);
+              }}
             >
               <option value="">Every class</option>
               {grades.map((g) => (
@@ -649,9 +675,12 @@ function ScaleForm({
               <select
                 className="form-select"
                 value={form.curriculum_type}
-                onChange={(e) =>
-                  set({ curriculum_type: e.target.value, subject: "" })
-                }
+                onChange={(e) => {
+                  const patch = { curriculum_type: e.target.value, subject: "" };
+                  if (!form.id && isTemplate(form.bands))
+                    patch.bands = toBands(TEMPLATES[templateFor(null, e.target.value)]);
+                  set(patch);
+                }}
               >
                 <option value="8-4-4">8-4-4</option>
                 <option value="CBC">CBC</option>

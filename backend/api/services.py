@@ -509,6 +509,30 @@ def round_mark(value) -> float:
     return float(d)
 
 
+# CBC: four performance levels up to Grade 6, eight from Grade 7 (KNEC junior school scale)
+_CBC_4_LEVELS = [
+    (75, 100,   "EE", 4, "Exceeding Expectation"),
+    (50, 74.99, "ME", 3, "Meeting Expectation"),
+    (25, 49.99, "AE", 2, "Approaching Expectation"),
+    (0,  24.99, "BE", 1, "Below Expectation"),
+]
+_CBC_8_LEVELS = [
+    (90, 100,   "EE1", 8, "Exceeding Expectation"),
+    (75, 89.99, "EE2", 7, "Exceeding Expectation"),
+    (58, 74.99, "ME1", 6, "Meeting Expectation"),
+    (41, 57.99, "ME2", 5, "Meeting Expectation"),
+    (31, 40.99, "AE1", 4, "Approaching Expectation"),
+    (21, 30.99, "AE2", 3, "Approaching Expectation"),
+    (11, 20.99, "BE1", 2, "Below Expectation"),
+    (0,  10.99, "BE2", 1, "Below Expectation"),
+]
+
+
+def cbc_default_bands(grade_level):
+    senior = grade_level is not None and grade_level.education_level in ("JSS", "SSS")
+    return _CBC_8_LEVELS if senior else _CBC_4_LEVELS
+
+
 def default_grade_for_percentage(percentage) -> GradeResult:
     pct = float(percentage)
     for lo, hi, letter, points, remark in _DEFAULT_GRADING_SCALE:
@@ -622,7 +646,13 @@ def grade_for_percentage(
     )
     specific = qs.filter(subject=subject).first() if subject else None
     scale = specific or qs.filter(subject__isnull=True).first()
-    return scale or default_grade_for_percentage(percentage)
+    if scale:
+        return scale
+    if curriculum_type == models.CurriculumType.CBC:
+        for lo, _hi, letter, points, remark in cbc_default_bands(grade_level):
+            if float(percentage) >= lo:
+                return GradeResult(letter, Decimal(points), remark)
+    return default_grade_for_percentage(percentage)
 
 
 def _band_dict(min_p, max_p, letter, points, remark):
@@ -667,10 +697,12 @@ def get_grading_scale_info(curriculum_type, grade_level, term, subjects=None):
                 ],
             }
         else:
+            rows = (cbc_default_bands(grade_level) if curriculum_type == models.CurriculumType.CBC
+                    else _DEFAULT_GRADING_SCALE)
             info = {
                 "source": "default", "name": "Standard scale", "version": None,
                 "effective_from": None,
-                "bands": [_band_dict(lo, hi, l, p, r) for lo, hi, l, p, r in _DEFAULT_GRADING_SCALE],
+                "bands": [_band_dict(lo, hi, l, p, r) for lo, hi, l, p, r in rows],
             }
 
     extras = []
@@ -1072,13 +1104,15 @@ def get_expected_subject_counts(grade_level, enrollment_ids):
     compulsory = models.GradeSubject.objects.filter(
         grade_level=grade_level, is_compulsory=True
     ).count()
+    # CBC levels have as few as 5 learning areas, so the minimum is 8-4-4 only
+    floor = MIN_RANKING_SUBJECTS if grade_level.curriculum_type == models.CurriculumType.LEGACY_844 else 1
 
     def expected(enrollment_id, scored_count):
         return max(
             selected.get(enrollment_id, 0),
             compulsory,
             scored_count,
-            MIN_RANKING_SUBJECTS,   # NEW
+            floor,
         )
 
     return expected
@@ -1459,6 +1493,52 @@ def get_outstanding_balance(student: models.StudentProfile) -> Decimal:
     """
     t = get_ledger_totals_bulk([student.id]).get(student.id)
     return t["balance"] if t else Decimal("0")
+
+
+# A student who joins within this many weeks of opening day pays the full term fee.
+FULL_FEE_WEEKS = 4
+
+
+def admission_term_charge(full_amount: Decimal, term: "models.Term", admitted_on: date) -> Decimal:
+    """
+    Fair term fee for a new student.
+      - joins in the first 4 weeks: full fee
+      - joins later: the fee shrinks evenly, day by day, down to closing day
+      - joins after the term has closed: nothing for that term
+    """
+    full_fee_days = FULL_FEE_WEEKS * 7
+    if (admitted_on - term.start_date).days < full_fee_days:
+        return full_amount
+    if admitted_on > term.end_date:
+        return Decimal("0")
+    days_left = (term.end_date - admitted_on).days + 1
+    chargeable_days = (term.end_date - term.start_date).days + 1 - full_fee_days
+    charge = full_amount * days_left / max(chargeable_days, 1)
+    return min(full_amount, charge.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def admission_fee_quote(grade_level, admitted_on: date = None) -> dict:
+    """What a student admitted to this grade on this date should pay for the current term."""
+    admitted_on = admitted_on or timezone.localdate()
+    term = models.Term.objects.filter(is_current=True).first()
+    if not term:
+        return {"amount": None, "detail": "No current term is set, so no fee will be billed yet."}
+    structure = models.FeeStructure.objects.filter(grade_level=grade_level, term=term).first()
+    if not structure:
+        return {
+            "amount": None,
+            "detail": f"No fee structure for {grade_level.name} this term. Add it first, "
+                      "otherwise the full fee is billed once you do.",
+        }
+    amount = admission_term_charge(structure.total_amount, term, admitted_on)
+    if amount == structure.total_amount:
+        detail = f"Full fee for {term}."
+    elif amount == 0:
+        detail = f"{term} had already closed on this date, so nothing is charged for it."
+    else:
+        days_left = (term.end_date - admitted_on).days + 1
+        detail = f"Reduced from KES {structure.total_amount:,.0f}: {days_left} day(s) left in {term}."
+    return {"amount": amount, "full_amount": structure.total_amount, "detail": detail}
 
 
 def generate_invoice(enrollment: models.Enrollment, term: models.Term, custom_term_charge=None) -> models.Invoice:
@@ -1888,6 +1968,9 @@ def generate_invoices_for_term(term: "models.Term", enrollments=None) -> dict:
             ).first()
             if existing:
                 already_existed.append(existing.id)
+                continue
+            # Never bill a student for a term that closed before they joined.
+            if enrollment.student.date_admitted > term.end_date:
                 continue
             invoice = generate_invoice(enrollment, term)
             created.append(invoice.id)
@@ -3570,3 +3653,144 @@ def prepare_payroll(year: int, month: int, user) -> models.PayrollRun:
         item.run = run
     models.PayrollItem.objects.bulk_create(items)
     return run
+
+# ===========================================================================
+# SCHOOL SETUP: Playgroup to Grade 12 (CBC), alongside 8-4-4
+# Only ADDS what is missing. Grades that already have subjects, grading scales
+# or a next grade are left exactly as they are.
+# ===========================================================================
+# (name, education level). level_order is used for sorting only.
+CBC_GRADES = [("Playgroup", "PRE"), ("PP1", "PRE"), ("PP2", "PRE")] + [
+    (f"Grade {n}", "LP" if n <= 3 else "UP" if n <= 6 else "JSS" if n <= 9 else "SSS")
+    for n in range(1, 13)
+]
+
+# level: [(subject name, code, compulsory)]
+CBC_SUBJECTS = {
+    "PRE": [
+        ("Language Activities", "LANG-ACT", True), ("Mathematical Activities", "MATH-ACT", True),
+        ("Environmental Activities", "ENV-ACT", True), ("Creative Activities", "CRE-ACT", True),
+        ("Religious Activities", "REL-ACT", True),
+    ],
+    "LP": [
+        ("English Language Activities", "ENG-ACT", True), ("Kiswahili Language Activities", "KIS-ACT", True),
+        ("Indigenous Language Activities", "IND-ACT", False), ("Mathematical Activities", "MATH-ACT", True),
+        ("Environmental Activities", "ENV-ACT", True), ("Religious Education Activities", "RE-ACT", True),
+        ("Creative Activities", "CRE-ACT", True),
+    ],
+    "UP": [
+        ("English", "ENG", True), ("Kiswahili", "KIS", True), ("Mathematics", "MATH", True),
+        ("Religious Education", "RE", True), ("Science and Technology", "SCI-TECH", True),
+        ("Agriculture", "AGRI", True), ("Social Studies", "SST", True), ("Creative Arts", "CART", True),
+    ],
+    "JSS": [
+        ("English", "ENG", True), ("Kiswahili", "KIS", True), ("Mathematics", "MATH", True),
+        ("Religious Education", "RE", True), ("Social Studies", "SST", True),
+        ("Integrated Science", "INT-SCI", True), ("Pre-Technical Studies", "PRE-TECH", True),
+        ("Agriculture", "AGRI", True), ("Creative Arts and Sports", "CAS", True),
+    ],
+    "SSS": [
+        ("English", "ENG", True), ("Kiswahili", "KIS", True), ("Mathematics", "MATH", True),
+        ("Community Service Learning", "CSL", True),
+        ("Biology", "BIO", False), ("Chemistry", "CHEM", False), ("Physics", "PHY", False),
+        ("General Science", "GSCI", False), ("Agriculture", "AGRI", False),
+        ("Computer Studies", "COMP", False), ("Home Science", "HSCI", False),
+        ("History and Citizenship", "HIST", False), ("Geography", "GEOG", False),
+        ("Business Studies", "BUS", False), ("Christian Religious Education", "CRE", False),
+        ("Islamic Religious Education", "IRE", False), ("Literature in English", "LIT", False),
+        ("Fasihi ya Kiswahili", "FAS", False), ("French", "FRE", False),
+        ("Sports and Recreation", "SPORT", False), ("Music and Dance", "MUSIC", False),
+        ("Theatre and Film", "THEATRE", False), ("Fine Arts", "FART", False),
+    ],
+}
+
+CBC_PATHWAYS = {
+    ("STEM", "STEM"): ["BIO", "CHEM", "PHY", "GSCI", "AGRI", "COMP", "HSCI"],
+    ("Social Sciences", "SOCIAL"): ["HIST", "GEOG", "BUS", "CRE", "IRE", "LIT", "FAS", "FRE"],
+    ("Arts & Sports Science", "ARTS_SPORTS"): ["SPORT", "MUSIC", "THEATRE", "FART"],
+}
+
+
+def _setup_subject(name, code, level, made):
+    cbc = models.CurriculumType.CBC
+    for subject in models.Subject.objects.filter(curriculum_type=cbc, name__iexact=name).order_by("id"):
+        if subject.education_levels and level not in subject.education_levels:
+            if subject.id not in made:
+                continue
+            subject.education_levels = subject.education_levels + [level]
+            subject.save(update_fields=["education_levels"])
+        return subject
+    free = code
+    suffix = 2
+    while models.Subject.objects.filter(curriculum_type=cbc, code__iexact=free).exists():
+        free = f"{code}-{suffix}"
+        suffix += 1
+    subject = models.Subject.objects.create(name=name, code=free, curriculum_type=cbc, education_levels=[level])
+    made.add(subject.id)
+    return subject
+
+
+@transaction.atomic
+def setup_cbc_school(term, user) -> dict:
+    """term = first term the new grading scales apply from."""
+    cbc = models.CurriculumType.CBC
+    done = {"grades": 0, "subjects": 0, "offerings": 0, "grading_scales": 0, "skipped_grades": []}
+    made = set()
+
+    grades = []
+    for order, (name, level) in enumerate(CBC_GRADES, start=1):
+        grade = models.GradeLevel.objects.filter(curriculum_type=cbc, name__iexact=name).first()
+        if grade is None:
+            grade = models.GradeLevel.objects.create(
+                name=name, curriculum_type=cbc, education_level=level, level_order=order)
+            done["grades"] += 1
+        elif (grade.level_order, grade.education_level) != (order, level):
+            grade.level_order, grade.education_level = order, level
+            grade.save(update_fields=["level_order", "education_level"])
+        grades.append(grade)
+
+    for grade, following in zip(grades, grades[1:]):
+        if grade.next_grade_id is None:
+            grade.next_grade = following
+            grade.save(update_fields=["next_grade"])
+
+    pathways = {}
+    for (name, code) in CBC_PATHWAYS:
+        pathways[code] = (models.Pathway.objects.filter(Q(code__iexact=code) | Q(name__iexact=name)).first()
+                          or models.Pathway.objects.create(name=name, code=code))
+    pathway_of = {c: pathways[code] for (_n, code), codes in CBC_PATHWAYS.items() for c in codes}
+
+    for grade in grades:
+        level = grade.education_level
+        if models.GradeSubject.objects.filter(grade_level=grade).exists():
+            done["skipped_grades"].append(grade.name)
+        else:
+            for name, code, compulsory in CBC_SUBJECTS[level]:
+                subject = _setup_subject(name, code, level, made)
+                if level == "SSS" and not compulsory and subject.pathway_id is None and code in pathway_of:
+                    subject.pathway = pathway_of[code]
+                    subject.save(update_fields=["pathway"])
+                _, created = models.GradeSubject.objects.get_or_create(
+                    grade_level=grade, subject=subject, defaults={"is_compulsory": compulsory})
+                done["offerings"] += int(created)
+            if level == "SSS":
+                # four core subjects plus three from one pathway
+                models.SubjectSelectionRule.objects.get_or_create(grade_level=grade, defaults={
+                    "requires_pathway": True, "min_optional_subjects": 3, "max_optional_subjects": 3,
+                    "min_total_subjects": 7, "max_total_subjects": 7})
+
+        if term and not models.GradingScheme.objects.filter(grade_level=grade, subject__isnull=True).exists():
+            bands = cbc_default_bands(grade)
+            scheme = models.GradingScheme.objects.create(
+                name=f"{grade.name} CBC {len(bands)}-level scale", curriculum_type=cbc, grade_level=grade,
+                effective_from_term=term, status=models.GradingScheme.Status.PUBLISHED,
+                created_by=user, published_at=timezone.now())
+            for lo, hi, letter, points, remark in bands:
+                models.GradingBand.objects.create(
+                    scheme=scheme, min_percentage=Decimal(str(lo)), max_percentage=Decimal(str(hi)),
+                    grade_letter=letter, points=points, remark=remark)
+            done["grading_scales"] += 1
+
+    done["subjects"] = len(made)
+    clear_grading_cache()
+    return done

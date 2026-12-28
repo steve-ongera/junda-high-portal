@@ -100,6 +100,8 @@ export const securityApi = {
   unlockAll: () => api.post("/users/unlock_all/"),
   loginAttempts: (params) => api.get("/login-attempts/", { params }),
   loginAttemptsSummary: () => api.get("/login-attempts/summary/"),
+  auditLogs: (params) => api.get("/audit-logs/", { params }),
+  auditAreas: () => api.get("/audit-logs/areas/"),
 };
 
 export const profileApi = {
@@ -142,6 +144,7 @@ export const calendarApi = {
 
 export const academicsApi = {
   gradeLevels: (params) => api.get("/grade-levels/", { params }),
+  setupSchool: (term) => api.post("/grade-levels/setup_school/", { term }),
 
   streams: () => api.get("/streams/"),
   classrooms: (params) => api.get("/classrooms/", { params }),
@@ -193,6 +196,7 @@ export const studentsApi = {
   list: (params) => api.get("/students/", { params }),
   detail: (id) => api.get(`/students/${id}/`),
   admit: (payload) => api.post("/students/admit/", payload),
+  feeQuote: (params) => api.get("/students/admit/", { params }),
   update: (id, payload) => api.patch(`/students/${id}/`, payload),
   remove: (id) => api.delete(`/students/${id}/`),
   resetPassword: (id, payload) => api.post(`/students/${id}/reset_password/`, payload),

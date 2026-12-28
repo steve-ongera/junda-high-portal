@@ -153,21 +153,7 @@ export default function AdminClearance() {
         </div>
       )}
 
-      {/* ---- Stat cards ---- */}
-      {cards && (
-        <div className="row g-3 mb-4">
-          {cards.map((c) => (
-            <div className="col-6 col-md-3" key={c.label}>
-              <div className={`stat-card ${c.cls}`} style={{ padding: "0.75rem 1rem" }}>
-                <div>
-                  <div className="stat-card__value" style={{ fontSize: "1.2rem" }}>{c.value}</div>
-                  <div className="stat-card__label">{c.label}</div>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      
 
       {/* ---- Filters ---- */}
       <div className="card p-3 mb-3">

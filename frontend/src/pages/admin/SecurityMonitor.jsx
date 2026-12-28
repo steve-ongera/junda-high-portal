@@ -1,5 +1,5 @@
 // pages/admin/SecurityMonitor.jsx
-import { useEffect, useState, useCallback } from "react";
+import { Fragment, useEffect, useState, useCallback } from "react";
 import { securityApi } from "../../services/api";
 import Breadcrumb from "../../components/Breadcrumb";
 import TableSkeleton from "../../components/TableSkeleton";
@@ -62,6 +62,229 @@ function pageWindow(current, total) {
   return out;
 }
 
+const ACTION_CONFIG = {
+  CREATE: { className: "badge-success", label: "Created" },
+  UPDATE: { className: "badge-blue", label: "Updated" },
+  DELETE: { className: "badge-danger", label: "Deleted" },
+  ACTION: { className: "badge-neutral", label: "Action" },
+  LOGIN: { className: "badge-success", label: "Logged in" },
+  LOGIN_FAILED: { className: "badge-warning", label: "Failed login" },
+  DENIED: { className: "badge-danger", label: "Access denied" },
+  FAILED: { className: "badge-warning", label: "Failed request" },
+};
+
+const DEVICE_ICON = { Desktop: "bi-pc-display", Mobile: "bi-phone", Tablet: "bi-tablet" };
+
+const EMPTY_FILTERS = { search: "", action: "", model_name: "", date_from: "", date_to: "" };
+
+const fmtFull = (value) =>
+  new Date(value).toLocaleString("en-KE", {
+    year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+
+const show = (v) => (v === null || v === undefined || v === "" ? "—" : String(v));
+
+const activeParams = (filters) => Object.fromEntries(Object.entries(filters).filter(([, v]) => v));
+
+function AuditDetails({ entry }) {
+  const changes = Object.entries(entry.changes || {});
+  return (
+    <div style={{ padding: "0.75rem 1.25rem", background: "var(--bg-app)", fontSize: "var(--fs-sm)" }}>
+      {changes.length > 0 && (
+        <table className="table table-sm mb-2">
+          <thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead>
+          <tbody>
+            {changes.map(([field, [before, after]]) => (
+              <tr key={field}>
+                <td>{field.replace(/_/g, " ")}</td>
+                <td style={{ wordBreak: "break-word" }}>{show(before)}</td>
+                <td style={{ wordBreak: "break-word" }}>{show(after)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="text-muted-soft" style={{ wordBreak: "break-word" }}>
+        Request: {entry.method} {entry.path}{entry.status_code ? ` (status ${entry.status_code})` : ""}
+        {entry.object_id ? ` · Record ID: ${entry.object_id}` : ""}
+        <br />Browser signature: {entry.user_agent || "—"}
+      </div>
+    </div>
+  );
+}
+
+function AuditLogTab({ reloadKey }) {
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [applied, setApplied] = useState(EMPTY_FILTERS);
+  const [page, setPage] = useState(1);
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [areas, setAreas] = useState([]);
+  const [openId, setOpenId] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState("");
+
+  // wait for typing to stop, then filter from page 1
+  useEffect(() => {
+    const t = setTimeout(() => { setApplied(filters); setPage(1); }, 350);
+    return () => clearTimeout(t);
+  }, [filters]);
+
+  useEffect(() => {
+    securityApi.auditAreas().then(({ data }) => setAreas(data)).catch(() => setAreas([]));
+  }, [reloadKey]);
+
+  useEffect(() => {
+    let current = true; // ignore a slow reply to an older filter
+    setLoading(true);
+    setError("");
+    securityApi.auditLogs({ ...activeParams(applied), page, page_size: PAGE_SIZE })
+      .then(({ data }) => {
+        if (!current) return;
+        setRows(data.results || data);
+        setTotal(data.count ?? (data.results || data).length);
+      })
+      .catch(() => current && setError("Could not load the audit log."))
+      .finally(() => current && setLoading(false));
+    return () => { current = false; };
+  }, [applied, page, reloadKey]);
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const set = (name) => (e) => setFilters((f) => ({ ...f, [name]: e.target.value }));
+
+  // exports everything matching the filters, up to 5,000 entries
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const all = [];
+      for (let p = 1; p <= 25; p += 1) {
+        const { data } = await securityApi.auditLogs({ ...activeParams(applied), page: p, page_size: 200 });
+        all.push(...(data.results || data));
+        if (!data.next) break;
+      }
+      // the leading quote stops spreadsheet programs treating a value as a formula
+      const cell = (v) => `"${String(v ?? "").replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`;
+      const lines = [
+        ["Time", "User", "Role", "Action", "Area", "Record", "IP address", "Device", "Browser", "System", "Changes"],
+        ...all.map((r) => [fmtFull(r.created_at), r.user_name || "System", r.user_role, r.action_label,
+          r.model_name, r.object_repr, r.ip_address, r.device_type, r.browser, r.os_name,
+          Object.entries(r.changes || {}).map(([k, [a, b]]) => `${k}: ${show(a)} -> ${show(b)}`).join("; ")]),
+      ];
+      const url = URL.createObjectURL(new Blob(["\ufeff" + lines.map((l) => l.map(cell).join(",")).join("\r\n")],
+        { type: "text/csv;charset=utf-8;" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "audit_log.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setError("Could not export the audit log.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <>
+      <div style={{ padding: "1rem 1.25rem", borderBottom: "1px solid var(--border-color)", display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}>
+        <input type="text" className="form-control" style={{ flex: 1, minWidth: 200 }}
+          placeholder="Search person, record, IP, browser..." value={filters.search} onChange={set("search")} />
+        <select className="form-select" style={{ width: "auto" }} value={filters.action} onChange={set("action")}>
+          <option value="">All actions</option>
+          {Object.entries(ACTION_CONFIG).map(([key, cfg]) => <option key={key} value={key}>{cfg.label}</option>)}
+        </select>
+        <select className="form-select" style={{ width: "auto" }} value={filters.model_name} onChange={set("model_name")}>
+          <option value="">All areas</option>
+          {areas.map((name) => <option key={name} value={name}>{name}</option>)}
+        </select>
+        <input type="date" className="form-control" style={{ width: "auto" }} title="From" aria-label="From date"
+          value={filters.date_from} onChange={set("date_from")} />
+        <input type="date" className="form-control" style={{ width: "auto" }} title="To" aria-label="To date"
+          value={filters.date_to} onChange={set("date_to")} />
+        {Object.values(filters).some(Boolean) && (
+          <button type="button" className="btn btn-sm btn-light" onClick={() => setFilters(EMPTY_FILTERS)}>
+            <i className="bi bi-x-lg"></i> Clear
+          </button>
+        )}
+        <button type="button" className="btn btn-sm btn-outline-primary" disabled={exporting || !total} onClick={exportCsv}>
+          <i className="bi bi-download me-1"></i>{exporting ? "Exporting..." : "CSV"}
+        </button>
+      </div>
+
+      {error && <div className="alert alert-danger m-3">{error}</div>}
+
+      {loading ? (
+        <TableSkeleton rows={8} columns={7} />
+      ) : rows.length === 0 ? (
+        <div className="empty-state">
+          <i className="bi bi-journal-text"></i>
+          <h6>No activity found</h6>
+          <p className="text-muted-soft">Changes made in the system will appear here.</p>
+        </div>
+      ) : (
+        <div className="table-responsive">
+          <table className="table table-hover mb-0">
+            <thead>
+              <tr><th>Time</th><th>Who</th><th>Action</th><th>What was affected</th><th>IP Address</th><th>Device / Browser</th><th></th></tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const cfg = ACTION_CONFIG[r.action] || { className: "badge-neutral", label: r.action };
+                const open = openId === r.id;
+                return (
+                  <Fragment key={r.id}>
+                    <tr>
+                      <td style={{ fontSize: "var(--fs-sm)", whiteSpace: "nowrap" }}>{fmtFull(r.created_at)}</td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{r.user_name || "System / not signed in"}</div>
+                        {r.user_role && <span className={`badge ${ROLE_BADGE[r.user_role] || "badge-neutral"}`}>{r.user_role}</span>}
+                      </td>
+                      <td><span className={`badge ${cfg.className}`}>{cfg.label}</span></td>
+                      <td>
+                        <div>{r.object_repr || "—"}</div>
+                        <div className="text-muted-soft" style={{ fontSize: "var(--fs-xs)" }}>{r.model_name}</div>
+                      </td>
+                      <td style={{ fontFamily: "monospace", fontSize: "var(--fs-sm)" }}>{r.ip_address || "—"}</td>
+                      <td style={{ fontSize: "var(--fs-sm)" }}>
+                        <i className={`bi ${DEVICE_ICON[r.device_type] || "bi-cpu"} me-1`}></i>{r.device_type}
+                        <div className="text-muted-soft" style={{ fontSize: "var(--fs-xs)" }}>{r.browser} · {r.os_name}</div>
+                      </td>
+                      <td className="text-end">
+                        <button type="button" className="btn btn-sm btn-light" aria-expanded={open}
+                          title={open ? "Hide details" : "View details"} onClick={() => setOpenId(open ? null : r.id)}>
+                          <i className={`bi ${open ? "bi-chevron-up" : "bi-eye"}`}></i>
+                        </button>
+                      </td>
+                    </tr>
+                    {open && <tr><td colSpan="7" style={{ padding: 0 }}><AuditDetails entry={r} /></td></tr>}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {!loading && total > 0 && (
+        <div className="table-wrap__footer" style={{ flexWrap: "wrap", gap: "0.75rem" }}>
+          <span className="table-wrap__footer-info">
+            <strong>{total.toLocaleString()}</strong> entries, page <strong>{page}</strong> of <strong>{totalPages}</strong> (newest first)
+          </span>
+          <div style={{ display: "flex", gap: "0.35rem" }}>
+            <button type="button" className="btn btn-sm btn-light" disabled={page === 1} onClick={() => setPage(page - 1)}>
+              <i className="bi bi-chevron-left"></i> Prev
+            </button>
+            <button type="button" className="btn btn-sm btn-light" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>
+              Next <i className="bi bi-chevron-right"></i>
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function SecurityMonitor() {
   const [summary, setSummary] = useState(null);
   const [lockedUsers, setLockedUsers] = useState([]);
@@ -78,6 +301,7 @@ export default function SecurityMonitor() {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [activeTab, setActiveTab] = useState("attempts");
+  const [auditReload, setAuditReload] = useState(0);
 
   const totalPages = Math.max(1, Math.ceil(totalAttempts / PAGE_SIZE));
 
@@ -133,6 +357,7 @@ export default function SecurityMonitor() {
   useEffect(() => { loadAttempts(); }, [loadAttempts]);
 
   const refreshAll = async () => {
+    setAuditReload((n) => n + 1);
     await Promise.all([loadTop(), loadAttempts()]);
   };
 
@@ -187,7 +412,7 @@ export default function SecurityMonitor() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Security Monitor</h1>
-          <p className="page-subtitle">Login attempts, account lockouts, and account recovery</p>
+          <p className="page-subtitle">Activity audit log, login attempts, account lockouts and recovery</p>
         </div>
         <button className="btn btn-light" onClick={refreshAll} disabled={loadingTop || loadingAttempts}>
           <i className="bi bi-arrow-clockwise me-1"></i> Refresh
@@ -247,7 +472,13 @@ export default function SecurityMonitor() {
             Locked Accounts
             {lockedUsers.length > 0 && <span className="badge badge-danger">{lockedUsers.length}</span>}
           </button>
+          <button type="button" onClick={() => setActiveTab("audit")} style={tabStyle(activeTab === "audit")}>
+            <i className="bi bi-journal-text"></i>
+            Audit Log
+          </button>
         </div>
+
+        {activeTab === "audit" && <AuditLogTab reloadKey={auditReload} />}
 
         {/* ---- Login Attempts Tab ---- */}
         {activeTab === "attempts" && (

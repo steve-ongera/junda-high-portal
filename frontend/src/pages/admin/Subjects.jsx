@@ -9,6 +9,7 @@ import {
 import Breadcrumb from "../../components/Breadcrumb";
 import TableSkeleton from "../../components/TableSkeleton";
 import Pagination from "../../components/Pagination";
+import { EDUCATION_LEVELS, levelShort } from "../../utils/cbc";
 
 const CURRICULA = ["CBC", "8-4-4"];
 
@@ -19,6 +20,7 @@ const emptySubjectForm = {
   has_papers: false,
   pathway: "",
   elective_group: "",
+  education_levels: [],
 };
 const emptyPaperForm = { paper_number: 1, name: "", max_marks: 100 };
 const emptyGradeSubjectForm = { grade_level: "", subject: "", is_compulsory: true };
@@ -88,7 +90,7 @@ export default function AdminSubjects() {
 
   // ---- search / filter / pagination state ----
   const [searchQuery, setSearchQuery] = useState("");
-  const [filters, setFilters] = useState({ curriculum: "" });
+  const [filters, setFilters] = useState({ curriculum: "", level: "" });
   const [currentPage, setCurrentPage] = useState(1);
 
   const [searchQueryLinks, setSearchQueryLinks] = useState("");
@@ -203,6 +205,7 @@ export default function AdminSubjects() {
       has_papers: s.has_papers,
       pathway: s.pathway || "",
       elective_group: s.elective_group || "",
+      education_levels: s.education_levels || [],
     });
     setShowSubjectModal(true);
   };
@@ -214,6 +217,7 @@ export default function AdminSubjects() {
         ...subjectForm,
         pathway: subjectForm.pathway || null,
         elective_group: subjectForm.elective_group || null,
+        education_levels: subjectForm.curriculum_type === "CBC" ? subjectForm.education_levels : [],
       };
       if (editingSubject) {
         await academicsApi.updateSubject(editingSubject.id, payload);
@@ -339,7 +343,11 @@ export default function AdminSubjects() {
   const subjectOptionsForGrade = (gradeLevelId) => {
     const grade = gradeLevelsById[gradeLevelId];
     if (!grade) return subjects;
-    return subjects.filter((s) => s.curriculum_type === grade.curriculum_type);
+    return subjects.filter(
+      (s) =>
+        s.curriculum_type === grade.curriculum_type &&
+        (!s.education_levels?.length || s.education_levels.includes(grade.education_level))
+    );
   };
 
   // ===========================================================================
@@ -630,8 +638,17 @@ export default function AdminSubjects() {
       );
     }
     if (filters.curriculum) result = result.filter((s) => s.curriculum_type === filters.curriculum);
+    if (filters.level) {
+      // a subject belongs to a level if tagged for it, or offered at a grade in it
+      const offered = new Set(
+        gradeSubjects
+          .filter((gs) => gradeLevelsById[gs.grade_level]?.education_level === filters.level)
+          .map((gs) => gs.subject)
+      );
+      result = result.filter((s) => s.education_levels?.includes(filters.level) || offered.has(s.id));
+    }
     return result;
-  }, [subjects, searchQuery, filters]);
+  }, [subjects, searchQuery, filters, gradeSubjects, gradeLevelsById]);
 
   const filteredGradeSubjects = useMemo(() => {
     let result = gradeSubjects;
@@ -679,7 +696,7 @@ export default function AdminSubjects() {
 
   const clearFilters = () => {
     setSearchQuery("");
-    setFilters({ curriculum: "" });
+    setFilters({ curriculum: "", level: "" });
   };
   const clearFiltersLinks = () => {
     setSearchQueryLinks("");
@@ -782,7 +799,18 @@ export default function AdminSubjects() {
                           <option key={c} value={c}>{c}</option>
                         ))}
                       </select>
-                      {(searchQuery || filters.curriculum) && (
+                      <select
+                        className="form-select"
+                        value={filters.level}
+                        onChange={(e) => setFilters({ ...filters, level: e.target.value })}
+                        style={{ width: "auto", minWidth: "140px" }}
+                      >
+                        <option value="">All Levels</option>
+                        {EDUCATION_LEVELS.map((l) => (
+                          <option key={l.value} value={l.value}>{l.short}</option>
+                        ))}
+                      </select>
+                      {(searchQuery || filters.curriculum || filters.level) && (
                         <button className="btn btn-sm btn-light" onClick={clearFilters}>
                           <i className="bi bi-x-lg"></i> Clear
                         </button>
@@ -826,6 +854,7 @@ export default function AdminSubjects() {
                           <th>Code</th>
                           <th>Name</th>
                           <th>Curriculum</th>
+                          <th>Levels</th>
                           <th>Pathway / Group</th>
                           <th>Papers</th>
                           <th style={{ width: "120px" }}>Actions</th>
@@ -840,6 +869,13 @@ export default function AdminSubjects() {
                               <span className={`badge ${s.curriculum_type === "CBC" ? "badge-blue" : "badge-gold"}`}>
                                 {s.curriculum_type}
                               </span>
+                            </td>
+                            <td>
+                              {s.education_levels?.length
+                                ? s.education_levels.map((v) => (
+                                    <span key={v} className="badge badge-neutral me-1">{levelShort(v)}</span>
+                                  ))
+                                : <span className="text-muted-soft">Any</span>}
                             </td>
                             <td>
                               {s.pathway && (
@@ -1574,6 +1610,26 @@ export default function AdminSubjects() {
 
                     {subjectForm.curriculum_type === "CBC" && (
                       <>
+                        <label className="form-label small d-block">Taught at (leave all unticked for any level)</label>
+                        <div className="mb-2">
+                          {EDUCATION_LEVELS.map((l) => (
+                            <div className="form-check" key={l.value}>
+                              <input
+                                type="checkbox"
+                                className="form-check-input"
+                                id={`level-${l.value}`}
+                                checked={subjectForm.education_levels.includes(l.value)}
+                                onChange={(e) => setSubjectForm({
+                                  ...subjectForm,
+                                  education_levels: e.target.checked
+                                    ? [...subjectForm.education_levels, l.value]
+                                    : subjectForm.education_levels.filter((v) => v !== l.value),
+                                })}
+                              />
+                              <label className="form-check-label" htmlFor={`level-${l.value}`}>{l.label}</label>
+                            </div>
+                          ))}
+                        </div>
                         <label className="form-label small">Pathway (optional, CBC electives only)</label>
                         <select
                           className="form-select mb-2"

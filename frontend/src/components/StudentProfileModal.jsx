@@ -295,12 +295,10 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
           <Field label="Class" value={detail.current_classroom?.label || "Not enrolled"} />
           <Field label="Gender" value={detail.gender === "M" ? "Male" : "Female"} />
           <Field label="Date of birth" value={dobText(detail.date_of_birth)} />
-          <Field label="Phone" value={detail.user.phone_number || "-"} />
-          <Field label="Email" value={detail.user.email || "-"} />
+         
           <Field label="Curriculum" value={detail.curriculum_type} />
           <Field label="Date admitted" value={fmtDate(detail.date_admitted)} />
-          <Field label="National ID / Birth No" value={detail.user.national_id || "-"} />
-          <Field label="UPI / NEMIS" value={detail.upi_number || "-"} />
+          
           <Field label="Username" value={detail.user.username} />
         </dl>
 
@@ -310,7 +308,7 @@ export default function StudentProfileModal({ show, studentId, onClose, onEdit }
             <Field label="Name" value={g.name} />
             <Field label="Phone" value={g.phone_number || "-"} />
             <Field label="Relationship" value={g.relationship_display} />
-            <Field label="Email" value={g.email || "-"} />
+            
           </dl>
         ) : <Empty text="No guardian linked to this student." />}
       </>

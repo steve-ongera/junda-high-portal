@@ -110,14 +110,7 @@ export default function AdminDashboard() {
           <h1 className="page-title">Dashboard</h1>
           <p className="page-subtitle">Welcome back! Here's an overview of your school</p>
         </div>
-        <div style={{ display: "flex", gap: "0.5rem" }}>
-          <button className="btn btn-outline-primary btn-sm">
-            <i className="bi bi-download me-1"></i>Export Report
-          </button>
-          <button className="btn btn-primary btn-sm">
-            <i className="bi bi-refresh me-1"></i>Refresh
-          </button>
-        </div>
+        
       </div>
 
       {/* 5 Stat Cards */}

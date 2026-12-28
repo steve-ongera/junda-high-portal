@@ -96,6 +96,7 @@ router.register("employees", views.EmployeeViewSet)
 router.register("payroll-runs", views.PayrollRunViewSet)
 router.register("leave-requests", views.LeaveRequestViewSet, basename="leave-request")
 router.register("staff-attendance", views.StaffAttendanceViewSet, basename="staff-attendance")
+router.register("audit-logs", views.AuditLogViewSet, basename="audit-log")
 
 
 urlpatterns = [

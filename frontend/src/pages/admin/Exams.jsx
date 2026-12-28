@@ -378,13 +378,7 @@ export default function AdminExams() {
 
       {message && <div className={`alert alert-${message.type}`}>{message.text}</div>}
 
-      {/* ---- Summary cards ------------------------------------------------ */}
-      <div className="row g-2 mb-3">
-        <StatCard label="Total Exams" value={stats.total} variant="dark" />
-        <StatCard label="Published" value={stats.published} variant="success" />
-        <StatCard label="Draft" value={stats.draft} variant="secondary" />
-        <StatCard label="Exam Types" value={stats.types} variant="info" />
-      </div>
+      
 
       <ul className="nav nav-tabs mb-3">
         <li className="nav-item">

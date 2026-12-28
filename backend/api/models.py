@@ -198,6 +198,9 @@ class GradeLevel(models.Model):
     """
 
     class EducationLevel(models.TextChoices):
+        PRE_PRIMARY = "PRE", "Pre-Primary"
+        LOWER_PRIMARY = "LP", "Lower Primary"
+        UPPER_PRIMARY = "UP", "Upper Primary"
         JUNIOR_SECONDARY = "JSS", "Junior Secondary"
         SENIOR_SECONDARY = "SSS", "Senior Secondary"
         LEGACY_SECONDARY = "LEGACY", "Secondary (8-4-4)"
@@ -447,6 +450,10 @@ class Subject(models.Model):
         "SubjectGroup", on_delete=models.SET_NULL, null=True, blank=True, related_name="subjects",
         help_text="Category (Technical/Humanities/Sciences) for grades that select "
                   "subjects group-by-group, e.g. Form 3-4. Leave blank otherwise.",
+    )
+    education_levels = models.JSONField(
+        default=list, blank=True,
+        help_text='Levels this subject is taught at, e.g. ["PRE"]. Empty = any level.',
     )
 
     class Meta:
@@ -1639,6 +1646,9 @@ class EmployeeAllowance(models.Model):
     class Meta:
         db_table = "employee_allowances"
 
+    def __str__(self):
+        return f"{self.name} for {self.employee}"
+
 
 class PayrollRun(models.Model):
     """
@@ -1661,6 +1671,9 @@ class PayrollRun(models.Model):
         db_table = "payroll_runs"
         ordering = ["-year", "-month", "-id"]
 
+    def __str__(self):
+        return f"Payroll {self.month:02d}/{self.year}"
+
 
 class PayrollItem(models.Model):
     """A snapshot of one person's pay, so later salary changes don't alter history."""
@@ -1680,6 +1693,9 @@ class PayrollItem(models.Model):
         db_table = "payroll_items"
         ordering = ["full_name"]
         unique_together = ("run", "employee")
+
+    def __str__(self):
+        return f"{self.full_name} - {self.net_pay}"
 
 
 class LeaveRequest(models.Model):
@@ -1721,3 +1737,44 @@ class StaffAttendance(models.Model):
     class Meta:
         db_table = "staff_attendance"
         unique_together = ("employee", "date")
+
+
+# ---------------------------------------------------------------------------
+# AUDIT TRAIL (written by audit.py; never edited through the API)
+# ---------------------------------------------------------------------------
+class AuditLog(models.Model):
+    class Action(models.TextChoices):
+        CREATE = "CREATE", "Created"
+        UPDATE = "UPDATE", "Updated"
+        DELETE = "DELETE", "Deleted"
+        ACTION = "ACTION", "Action"
+        LOGIN = "LOGIN", "Logged in"
+        LOGIN_FAILED = "LOGIN_FAILED", "Failed login"
+        DENIED = "DENIED", "Access denied"
+        FAILED = "FAILED", "Failed request"
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="audit_entries")
+    user_name = models.CharField(max_length=150, blank=True)  # kept even if the account is deleted
+    user_role = models.CharField(max_length=20, blank=True)
+    action = models.CharField(max_length=15, choices=Action.choices, db_index=True)
+    model_name = models.CharField(max_length=80, blank=True, db_index=True)
+    object_id = models.CharField(max_length=64, blank=True)
+    object_repr = models.CharField(max_length=200, blank=True)
+    changes = models.JSONField(default=dict, blank=True)  # {field: [old, new]}
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    device_type = models.CharField(max_length=20, blank=True)
+    browser = models.CharField(max_length=40, blank=True)
+    os_name = models.CharField(max_length=20, blank=True)
+    user_agent = models.CharField(max_length=300, blank=True)
+    method = models.CharField(max_length=8, blank=True)
+    path = models.CharField(max_length=300, blank=True)
+    status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    request_id = models.UUIDField(null=True, blank=True, db_index=True)
+
+    class Meta:
+        db_table = "audit_logs"
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.user_name or 'System'} {self.action} {self.model_name}"

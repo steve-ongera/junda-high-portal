@@ -5,6 +5,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import logoImage from "../assets/junda_high_logo.svg";
 import api, { reportCardsApi, teacherApi } from "../services/api";
+import { cbcPrincipalRemark, cbcSubjectRemark, cbcTeacherRemark, isCbc, isPrePrimary, levelLabel } from "./cbc";
 
 // ---- Report card wording (matches the school's official report card) ----
 const SCHOOL_NAME = "JUNDA HIGH SCHOOL";
@@ -669,6 +670,8 @@ const drawReportCardPage = (
   const hasMarks = resultRow.has_marks && resultRow.average_marks != null;
   const mean = hasMarks ? resultRow.average_marks : null;
   const name = firstNameOf(resultRow.full_name);
+  const cbc = isCbc(classroom);
+  const early = isPrePrimary(classroom); // shows levels only, no marks
 
   // -- Bottom block (signatures + stamp) and footer, pinned to the page bottom --
   const footerLineY = pageHeight - 14;          // thin line above the footer text
@@ -687,8 +690,10 @@ const drawReportCardPage = (
     const lines = doc.splitTextToSize(text, cw - 8);
     return { lines, h: 10 + lines.length * 3.5 + 2.5 };
   };
-  const ctRemark = measureRemark(classTeacherRemark(name, mean));
-  const prRemark = measureRemark(principalRemark(name, mean));
+  const ctRemark = measureRemark(
+    cbc ? cbcTeacherRemark(name, hasMarks ? resultRow.overall_grade : null) : classTeacherRemark(name, mean)
+  );
+  const prRemark = measureRemark(cbc ? cbcPrincipalRemark(name) : principalRemark(name, mean));
 
   // -- Grading scale block (the scale actually used for this term) --
   const scaleBands = gradingScale?.bands || [];
@@ -708,8 +713,9 @@ const drawReportCardPage = (
   const n = subjects.length;
   const fontSize = n <= 9 ? 8 : n <= 12 ? 7.5 : n <= 16 ? 7 : 6.5;
   const sumH = 7;
+  const summaryRows = cbc ? 1 : 2; // CBC learners are not ranked
   const fixedBelow =
-    6 + sumH * 2 + 5 +   // gap + summary (2 rows) + gap
+    6 + sumH * summaryRows + 5 +   // gap + summary (2 rows) + gap
     feeH + 5 +           // fee statement + gap
     (scaleH ? scaleH + 4 : 0) +   // grading scale + gap
     ctRemark.h + 4 +     // class teacher remarks + gap
@@ -727,7 +733,7 @@ const drawReportCardPage = (
       s.subject,
       s.average != null ? String(s.average) : "-",
       s.grade || "-",
-      subjectRemark(s.average),
+      cbc ? cbcSubjectRemark(s.grade) : subjectRemark(s.average),
       teacherNames && teacherNames.length ? teacherNames.join(" / ") : "-",
     ];
   });
@@ -737,8 +743,10 @@ const drawReportCardPage = (
 
   autoTable(doc, {
     startY: y,
-    head: [["No", "Subject", "Marks\n/100", "Grade", "Teacher's Remarks", "Teacher"]],
-    body,
+    head: [early
+      ? ["No", "Learning Area", "Level", "Teacher's Remarks", "Teacher"]
+      : ["No", cbc ? "Learning Area" : "Subject", "Marks\n/100", cbc ? "Level" : "Grade", "Teacher's Remarks", "Teacher"]],
+    body: early ? body.map((r) => r.filter((_, i) => i !== 2)) : body,
     theme: "grid",
     margin: { left: M, right: M },
     styles: {
@@ -761,51 +769,61 @@ const drawReportCardPage = (
       cellPadding: { top: 1, bottom: 1, left: 1.6, right: 1.6 },
     },
     alternateRowStyles: { fillColor: grey },
-    columnStyles: {
-      0: { cellWidth: colNo, halign: "center" },
-      1: { cellWidth: colSubject },
-      2: { cellWidth: colMarks, halign: "center" },
-      3: { cellWidth: colGrade, halign: "center", fontStyle: "bold" },
-      4: { cellWidth: colRemarks, fontSize: Math.max(5.8, fontSize - 1) },
-      5: { cellWidth: colTeacher, fontSize: Math.max(5.8, fontSize - 0.5) },
-    },
+    columnStyles: Object.fromEntries([
+      { cellWidth: colNo, halign: "center" },
+      { cellWidth: colSubject },
+      ...(early ? [] : [{ cellWidth: colMarks, halign: "center" }]),
+      { cellWidth: colGrade, halign: "center", fontStyle: "bold" },
+      { cellWidth: colRemarks + (early ? colMarks : 0), fontSize: Math.max(5.8, fontSize - 1) },
+      { cellWidth: colTeacher, fontSize: Math.max(5.8, fontSize - 0.5) },
+    ].map((style, i) => [i, style])),
     didParseCell: (d) => {
-      if (d.section === "head" && [0, 2, 3].includes(d.column.index)) d.cell.styles.halign = "center";
+      if (d.section === "head" && (early ? [0, 2] : [0, 2, 3]).includes(d.column.index)) d.cell.styles.halign = "center";
     },
   });
 
   y = doc.lastAutoTable.finalY + 6;
 
-  // ---- Summary: Total Marks / Mean Score / Mean Grade ----
-  const w1 = 28, v1 = 66, w2 = 28, v2 = 22, w3 = 26;
-  const v3 = cw - w1 - v1 - w2 - v2 - w3;
-  let x = M;
-  drawCell(x, y, w1, sumH, "Total Marks", { bold: true, fill: true }); x += w1;
-  drawCell(x, y, v1, sumH, hasMarks ? resultRow.total_marks : "-", { align: "center" }); x += v1;
-  drawCell(x, y, w2, sumH, "Mean Score", { bold: true, fill: true }); x += w2;
-  drawCell(x, y, v2, sumH, hasMarks ? resultRow.average_marks : "-", { align: "center" }); x += v2;
-  drawCell(x, y, w3, sumH, "Mean Grade", { bold: true, fill: true }); x += w3;
-  drawCell(x, y, v3, sumH, resultRow.overall_grade || "-", { align: "center", bold: true });
-  y += sumH;
+  // ---- Summary ----
+  if (cbc) {
+    // performance level only: no totals, means or positions
+    drawCell(M, y, 36, sumH, "Overall Level", { bold: true, fill: true });
+    drawCell(M + 36, y, cw - 36 - 40 - 20, sumH, hasMarks ? levelLabel(resultRow.overall_grade) : "-", { align: "center", bold: true });
+    drawCell(M + cw - 60, y, 40, sumH, "Learning Areas", { bold: true, fill: true });
+    drawCell(M + cw - 20, y, 20, sumH, n, { align: "center" });
+    y += sumH + 5;
+  } else {
+    // ---- Summary: Total Marks / Mean Score / Mean Grade ----
+    const w1 = 28, v1 = 66, w2 = 28, v2 = 22, w3 = 26;
+    const v3 = cw - w1 - v1 - w2 - v2 - w3;
+    let x = M;
+    drawCell(x, y, w1, sumH, "Total Marks", { bold: true, fill: true }); x += w1;
+    drawCell(x, y, v1, sumH, hasMarks ? resultRow.total_marks : "-", { align: "center" }); x += v1;
+    drawCell(x, y, w2, sumH, "Mean Score", { bold: true, fill: true }); x += w2;
+    drawCell(x, y, v2, sumH, hasMarks ? resultRow.average_marks : "-", { align: "center" }); x += v2;
+    drawCell(x, y, w3, sumH, "Mean Grade", { bold: true, fill: true }); x += w3;
+    drawCell(x, y, v3, sumH, resultRow.overall_grade || "-", { align: "center", bold: true });
+    y += sumH;
 
-  // ---- Second summary row: Class Position + Overall (grade-wide) Position ----
-  drawCell(M, y, w1, sumH, "Class Position", { bold: true, fill: true });
-  drawCell(
-    M + w1, y, v1, sumH,
-    resultRow.class_position != null
-      ? `${resultRow.class_position} out of ${resultRow.class_size ?? "-"}`
-      : "-",
-    { align: "center" }
-  );
-  drawCell(M + w1 + v1, y, w2, sumH, "Overall Position", { bold: true, fill: true });
-  drawCell(
-    M + w1 + v1 + w2, y, cw - w1 - v1 - w2, sumH,
-    resultRow.overall_position != null
-      ? `${resultRow.overall_position} out of ${resultRow.overall_size ?? "-"} (${classroom.grade_level_name}, all streams)`
-      : "-",
-    { align: "center" }
-  );
-  y += sumH + 5;
+    // ---- Second summary row: Class Position + Overall (grade-wide) Position ----
+    drawCell(M, y, w1, sumH, "Class Position", { bold: true, fill: true });
+    drawCell(
+      M + w1, y, v1, sumH,
+      resultRow.class_position != null
+        ? `${resultRow.class_position} out of ${resultRow.class_size ?? "-"}`
+        : "-",
+      { align: "center" }
+    );
+    drawCell(M + w1 + v1, y, w2, sumH, "Overall Position", { bold: true, fill: true });
+    drawCell(
+      M + w1 + v1 + w2, y, cw - w1 - v1 - w2, sumH,
+      resultRow.overall_position != null
+        ? `${resultRow.overall_position} out of ${resultRow.overall_size ?? "-"} (${classroom.grade_level_name}, all streams)`
+        : "-",
+      { align: "center" }
+    );
+    y += sumH + 5;
+  }
 
   // ---- FEE STATEMENT: balance + next-term fee only ----
   const feeLabelW = 30;
@@ -864,7 +882,7 @@ const drawReportCardPage = (
       doc.text(String(b.grade), bx + bw / 2, by + 3.8, { align: "center" });
       doc.setFont("helvetica", "normal");
       doc.setFontSize(5.5);
-      doc.text(`${fmtNum(b.min)}-${fmtNum(b.max)}`, bx + bw / 2, by + 7.3, { align: "center" });
+      doc.text(early ? levelLabel(b.grade) : `${fmtNum(b.min)}-${fmtNum(b.max)}`, bx + bw / 2, by + 7.3, { align: "center" });
     });
 
     if (subjNote) {
@@ -1203,7 +1221,7 @@ export async function downloadStudentReportCard({
   drawReportCardPage(doc, {
     classroom,
     termLabel,
-    titleText: `${termLabel.toUpperCase()} ${examId ? examTitleName(examName) : "END OF TERM"} EXAMINATION REPORT`,
+    titleText: `${termLabel.toUpperCase()} ${examId ? examTitleName(examName) : "END OF TERM"} ${isCbc(classroom) ? "ASSESSMENT" : "EXAMINATION"} REPORT`,
     resultRow: { ...row, class_size: results.class_size, overall_size: results.overall_size },
     logoBase64: await getImageBase64(logoImage),
     qrCodeBase64: qr,
