@@ -4,6 +4,7 @@ Views should stay thin: parse request -> call a service -> return response.
 """
 from __future__ import annotations
 import base64
+import calendar
 import io
 import random
 import time
@@ -3504,3 +3505,68 @@ def add_subject_paper(subject):
     models.SubjectPaper.objects.create(subject=subject, paper_number=number, name=f"Paper {number}")
     subject.has_papers = True
     subject.save(update_fields=["has_papers"])
+
+
+# ---------------------------------------------------------------------------
+# PAYROLL
+# ---------------------------------------------------------------------------
+def payable_days(employee, year: int, month: int):
+    """(days to pay, days in month). Joining or leaving mid-month pro-rates the pay."""
+    days_in_month = calendar.monthrange(year, month)[1]
+    first, last = date(year, month, 1), date(year, month, days_in_month)
+    start = max(first, employee.join_date or first)
+    end = min(last, employee.left_date or last)
+    return max(0, (end - start).days + 1), days_in_month
+
+
+def net_for(basic, allowance_total, days_paid: int, days_in_month: int) -> Decimal:
+    full = Decimal(basic) + Decimal(allowance_total)
+    return (full * days_paid / days_in_month).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+@transaction.atomic
+def prepare_payroll(year: int, month: int, user) -> models.PayrollRun:
+    """
+    Builds (or rebuilds) the draft for a month. People already in a PAID run
+    for that month are skipped, so nobody can be paid twice.
+    """
+    # lock the employee rows so two people preparing at once can't make two drafts
+    list(models.Employee.objects.select_for_update().values_list("id", flat=True))
+
+    run = models.PayrollRun.objects.filter(year=year, month=month, status=models.PayrollRun.Status.DRAFT).first()
+    paid_ids = set(
+        models.PayrollItem.objects.filter(run__year=year, run__month=month, run__status=models.PayrollRun.Status.PAID)
+        .values_list("employee_id", flat=True)
+    )
+    first = date(year, month, 1)
+    employees = (
+        models.Employee.objects.filter(Q(is_active=True) | Q(left_date__gte=first))
+        .exclude(id__in=paid_ids).exclude(is_removed=True).prefetch_related("allowances")
+    )
+
+    items = []
+    for e in employees:
+        days, total_days = payable_days(e, year, month)
+        allowances = [{"name": a.name, "amount": float(a.amount)} for a in e.allowances.all()]
+        allowance_total = sum((a.amount for a in e.allowances.all()), Decimal("0"))
+        if days == 0 or e.basic_salary + allowance_total <= 0:
+            continue
+        items.append(models.PayrollItem(
+            employee=e, full_name=e.full_name, job_title=e.job_title, pay_account=e.pay_account,
+            basic_salary=e.basic_salary, allowances=allowances, allowance_total=allowance_total,
+            days_paid=days, days_in_month=total_days,
+            net_pay=net_for(e.basic_salary, allowance_total, days, total_days),
+        ))
+
+    if not items:
+        raise ValueError(
+            "Nobody to pay: everyone eligible is already paid for this month, or has no salary set."
+        )
+    if run is None:
+        run = models.PayrollRun.objects.create(year=year, month=month, created_by=user)
+    else:
+        run.items.all().delete()
+    for item in items:
+        item.run = run
+    models.PayrollItem.objects.bulk_create(items)
+    return run

@@ -92,6 +92,11 @@ router.register(r"conversations", views.ConversationViewSet, basename="conversat
 # ---------------------------------------------------------------------------
 router.register(r"subscription-packages", views.SubscriptionPackageViewSet, basename="subscription-package")
 
+router.register("employees", views.EmployeeViewSet)
+router.register("payroll-runs", views.PayrollRunViewSet)
+router.register("leave-requests", views.LeaveRequestViewSet, basename="leave-request")
+router.register("staff-attendance", views.StaffAttendanceViewSet, basename="staff-attendance")
+
 
 urlpatterns = [
     # -----------------------------------------------------------------
@@ -169,6 +174,7 @@ urlpatterns = [
 
     path("director/dashboard/", views.DirectorDashboardStatsView.as_view()),
     path("director/payments/", views.DirectorPaymentsView.as_view()),
+    path("finance-report/", views.FinanceReportView.as_view()),
 
     # -----------------------------------------------------------------
     # ROUTER-BACKED VIEWSETS

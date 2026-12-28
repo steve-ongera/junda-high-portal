@@ -1216,3 +1216,47 @@ export async function downloadStudentReportCard({
   doc.save(safeName(`${row.admission_no}_report_card.pdf`));
   return qr ? null : "Report card downloaded WITHOUT a verification QR code. Please contact the administrator.";
 }
+
+// ---------------- GENERIC TABLE REPORT (payroll, profit report) ----------------
+// summary: [[label, value], ...]. rightFrom: first column to right-align.
+export async function downloadTablePdf({ title, summary = [], head, body, foot, rightFrom = 99, filename, note }) {
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const cw = doc.internal.pageSize.getWidth() - M * 2;
+  drawHeader(doc, await getImageBase64(logoImage), title);
+
+  const drawCell = makeDrawCell(doc);
+  const labelW = 32;
+  const valW = (cw - labelW * 3) / 3;
+  let y = 46;
+  for (let i = 0; i < summary.length; i += 3) {
+    let x = M;
+    summary.slice(i, i + 3).forEach(([label, value]) => {
+      drawCell(x, y, labelW, 7.5, label, { bold: true, fill: true });
+      x += labelW;
+      drawCell(x, y, valW, 7.5, value);
+      x += valW;
+    });
+    y += 7.5;
+  }
+
+  autoTable(doc, {
+    startY: y + 5,
+    head: [head],
+    body,
+    foot: foot ? [foot] : undefined,
+    showFoot: "lastPage",
+    theme: "grid",
+    styles: { fontSize: 7.5, cellPadding: 1.5, lineColor: [191, 191, 191], lineWidth: 0.15, textColor: black },
+    headStyles: { fillColor: navy, textColor: [255, 255, 255], fontStyle: "bold" },
+    footStyles: { fillColor: grey, textColor: black, fontStyle: "bold" },
+    alternateRowStyles: { fillColor: grey },
+    margin: { top: 14, left: M, right: M, bottom: 22 },
+    didParseCell: (d) => {
+      if (d.column.index >= rightFrom) d.cell.styles.halign = "right";
+    },
+  });
+
+  drawSignatures(doc, "Finance Officer's Signature:");
+  drawFooters(doc, note || "This document is the property of Junda High School. It contains confidential financial information. Duplication or unauthorized printing is prohibited.");
+  doc.save(safeName(filename));
+}

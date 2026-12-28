@@ -486,18 +486,12 @@ export default function AdminRankings() {
       {/* Page header with logo */}
       <div className="page-header">
         <div className="d-flex align-items-center gap-3">
-          <img
-            src={logoImage}
-            alt="Junda High School Shanzu"
-            style={{ width: 48, height: 48, objectFit: "contain" }}
-          />
+        
           <div>
             <h2 className="page-title mb-0">Rankings</h2>
             <p className="text-muted mb-0" style={{ fontSize: "var(--fs-sm)" }}>
               Ranks every active student in the chosen scope by average percentage.
-              Pick a single exam (e.g. Midterm) to rank on that exam alone, or leave
-              "All Exams" for a combined end-of-term ranking. Ties share a position
-              and are broken by admission number.
+              
             </p>
           </div>
         </div>
@@ -611,10 +605,7 @@ export default function AdminRankings() {
                 </option>
               ))}
             </select>
-            <div className="form-text">
-              "All Exams" combines every exam in the term (e.g. a full End of Term
-              ranking). Pick one exam to rank on it alone.
-            </div>
+            
           </div>
         </div>
 

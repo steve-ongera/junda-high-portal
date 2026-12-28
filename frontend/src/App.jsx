@@ -107,6 +107,11 @@ const ParentChildren = lazy(() => import("./pages/parent/Children"));
 const ParentResults = lazy(() => import("./pages/parent/Results"));
 const ParentFees = lazy(() => import("./pages/parent/Fees"));
 
+// staff: payroll, attendance, leave
+const Payroll = lazy(() => import("./pages/Payroll"));
+const StaffAttendance = lazy(() => import("./pages/StaffAttendance"));
+const Leave = lazy(() => import("./pages/Leave"));
+
 // communications & messaging - shared across roles
 const Communications = lazy(() => import("./pages/Communications"));
 const Messages = lazy(() => import("./pages/Messages"));
@@ -191,6 +196,11 @@ export default function App() {
                 Adjust that array if you want PARENT included too. */}
             <Route path="/user-manual" element={<Guarded roles={HELP_ROLES}><UserManual /></Guarded>} />
             <Route path="/contact-developer" element={<Guarded roles={HELP_ROLES}><ContactDeveloper /></Guarded>} />
+
+            {/* STAFF - payroll, daily attendance, leave */}
+            <Route path="/staff/payroll" element={<Guarded roles={["ADMIN", "DIRECTOR", "FINANCE"]}><Payroll /></Guarded>} />
+            <Route path="/staff/attendance" element={<Guarded roles={["ADMIN", "SECRETARY", "DIRECTOR", "PRINCIPAL"]}><StaffAttendance /></Guarded>} />
+            <Route path="/staff/leave" element={<Guarded roles={["ADMIN", "DIRECTOR", "PRINCIPAL", "SECRETARY", "TEACHER", "FINANCE"]}><Leave /></Guarded>} />
 
             {/* ADMIN */}
             <Route path="/admin" element={<RoleSection role="ADMIN"><AdminDashboard /></RoleSection>} />

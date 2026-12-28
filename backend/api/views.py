@@ -22,7 +22,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, generics, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -5023,3 +5023,294 @@ class DirectorPaymentsView(generics.ListAPIView):
         response = self.get_paginated_response(self.get_serializer(page, many=True).data)
         response.data["summary"] = {"total_amount": float(total), "count": qs.count()}
         return response
+
+
+# ---------------------------------------------------------------------------
+# STAFF: PAYROLL, LEAVE, ATTENDANCE, PROFIT REPORT
+# ---------------------------------------------------------------------------
+STAFF_ROLES = ("ADMIN", "DIRECTOR", "PRINCIPAL", "SECRETARY", "TEACHER", "FINANCE")
+LEAVE_APPROVER_ROLES = ("ADMIN", "DIRECTOR", "PRINCIPAL")
+
+
+class _HasRole(BasePermission):
+    roles = ()
+
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.role in self.roles)
+
+
+class IsStaffRole(_HasRole):
+    roles = STAFF_ROLES
+
+
+class CanRunPayroll(_HasRole):
+    roles = ("ADMIN", "DIRECTOR", "FINANCE")
+
+
+class CanSeeAttendance(_HasRole):
+    roles = ("ADMIN", "SECRETARY", "DIRECTOR", "PRINCIPAL")
+
+
+class CanMarkAttendance(_HasRole):
+    roles = ("ADMIN", "SECRETARY")
+
+
+def _employee_for(user):
+    """The Employee record of a staff login, created (with no salary) if missing."""
+    employee, _ = models.Employee.objects.get_or_create(
+        user=user,
+        defaults={"full_name": user.get_full_name() or user.username,
+                  "job_title": user.get_role_display(), "phone": user.phone_number},
+    )
+    return employee
+
+
+class EmployeeViewSet(viewsets.ModelViewSet):
+    """Deleting only hides the employee, so past payrolls and reports stay correct."""
+    queryset = models.Employee.objects.select_related("user").prefetch_related("allowances")
+    serializer_class = serializers.EmployeeSerializer
+    permission_classes = [CanRunPayroll]
+    pagination_class = None
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.action == "list":
+            return qs.filter(is_removed=self.request.query_params.get("removed") == "1")
+        return qs
+
+    @transaction.atomic
+    def perform_destroy(self, employee):
+        employee.is_removed = True
+        employee.save(update_fields=["is_removed"])
+        # take them off unpaid drafts as well; paid payrolls are never touched
+        models.PayrollItem.objects.filter(employee=employee, run__status=models.PayrollRun.Status.DRAFT).delete()
+
+    @action(detail=True, methods=["post"])
+    def restore(self, request, pk=None):
+        employee = self.get_object()
+        employee.is_removed = False
+        employee.save(update_fields=["is_removed"])
+        return Response(self.get_serializer(employee).data)
+
+    @action(detail=False, methods=["post"])
+    def import_staff(self, request):
+        """Adds every staff login (teachers, secretary, etc.) that isn't listed yet."""
+        missing = models.User.objects.filter(role__in=STAFF_ROLES, is_active=True, employee__isnull=True)
+        count = 0
+        for user in missing:
+            _employee_for(user)
+            count += 1
+        return Response({"added": count})
+
+
+class PayrollRunViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = models.PayrollRun.objects.prefetch_related("items")
+    serializer_class = serializers.PayrollRunSerializer
+    permission_classes = [CanRunPayroll]
+    pagination_class = None
+
+    def _draft(self, pk):
+        run = generics.get_object_or_404(models.PayrollRun.objects.select_for_update(), pk=pk)
+        return run if run.status == models.PayrollRun.Status.DRAFT else None
+
+    def _respond(self, run):
+        return Response(self.get_serializer(self.get_queryset().get(pk=run.pk)).data)
+
+    @action(detail=False, methods=["post"])
+    def prepare(self, request):
+        try:
+            year, month = int(request.data.get("year")), int(request.data.get("month"))
+            if not (2000 <= year <= 2100 and 1 <= month <= 12):
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response({"detail": "Choose a valid month and year."}, status=400)
+        try:
+            run = services.prepare_payroll(year, month, request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return self._respond(run)
+
+    @action(detail=True, methods=["post"])
+    def update_item(self, request, pk=None):
+        """{item_id, days_paid} to change the days, or {item_id, remove: true}."""
+        with transaction.atomic():
+            run = self._draft(pk)
+            if not run:
+                return Response({"detail": "This payroll is already paid."}, status=400)
+            item = generics.get_object_or_404(run.items, pk=request.data.get("item_id"))
+            if request.data.get("remove"):
+                item.delete()
+            else:
+                try:
+                    days = int(request.data.get("days_paid"))
+                except (TypeError, ValueError):
+                    days = -1
+                if not 0 <= days <= item.days_in_month:
+                    return Response({"detail": f"Days must be between 0 and {item.days_in_month}."}, status=400)
+                item.days_paid = days
+                item.net_pay = services.net_for(item.basic_salary, item.allowance_total, days, item.days_in_month)
+                item.save(update_fields=["days_paid", "net_pay"])
+        return self._respond(run)
+
+    @action(detail=True, methods=["post"])
+    def mark_paid(self, request, pk=None):
+        with transaction.atomic():
+            run = self._draft(pk)
+            if not run:
+                return Response({"detail": "This payroll is already paid."}, status=400)
+            if not run.items.exists():
+                return Response({"detail": "There is nobody in this payroll."}, status=400)
+            run.status = models.PayrollRun.Status.PAID
+            run.paid_at = timezone.now()
+            run.paid_by = request.user
+            run.save(update_fields=["status", "paid_at", "paid_by"])
+        return self._respond(run)
+
+    @action(detail=True, methods=["post"])
+    def discard(self, request, pk=None):
+        with transaction.atomic():
+            run = self._draft(pk)
+            if not run:
+                return Response({"detail": "A paid payroll cannot be deleted."}, status=400)
+            run.delete()
+        return Response(status=204)
+
+
+class LeaveRequestViewSet(viewsets.ModelViewSet):
+    """Staff see and file their own leave. Approvers see everyone's."""
+    serializer_class = serializers.LeaveRequestSerializer
+    permission_classes = [IsStaffRole]
+    pagination_class = None
+    http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        qs = models.LeaveRequest.objects.select_related("employee")
+        if self.request.user.role in LEAVE_APPROVER_ROLES + ("SECRETARY",):
+            return qs
+        return qs.filter(employee__user=self.request.user)
+
+    def perform_create(self, serializer):
+        # the office may file for a worker who has no login
+        chosen = serializer.validated_data.get("employee")
+        office = self.request.user.role in ("ADMIN", "SECRETARY")
+        serializer.save(employee=chosen if chosen and office else _employee_for(self.request.user))
+
+    def destroy(self, request, *args, **kwargs):
+        leave = self.get_object()
+        if leave.employee.user_id != request.user.id or leave.status != models.LeaveRequest.Status.PENDING:
+            return Response({"detail": "You can only cancel your own pending request."}, status=403)
+        leave.delete()
+        return Response(status=204)
+
+    @action(detail=True, methods=["post"])
+    def review(self, request, pk=None):
+        if request.user.role not in LEAVE_APPROVER_ROLES:
+            return Response({"detail": "You cannot approve leave."}, status=403)
+        leave = self.get_object()
+        if leave.employee.user_id == request.user.id and request.user.role != "ADMIN":
+            return Response({"detail": "Someone else must review your own leave."}, status=403)
+        decision = request.data.get("status")
+        if decision not in ("APPROVED", "REJECTED"):
+            return Response({"detail": "status must be APPROVED or REJECTED."}, status=400)
+        leave.status = decision
+        leave.reviewed_by = request.user
+        leave.review_note = str(request.data.get("note", ""))[:255]
+        leave.save(update_fields=["status", "reviewed_by", "review_note"])
+        return Response(self.get_serializer(leave).data)
+
+
+class StaffAttendanceViewSet(viewsets.ViewSet):
+    def get_permissions(self):
+        return [CanSeeAttendance() if self.action == "list" else CanMarkAttendance()]
+
+    def list(self, request):
+        """GET /staff-attendance/?date=YYYY-MM-DD -> every employee with that day's times."""
+        day = parse_date_param(request.query_params.get("date"))
+        if not day:
+            return Response({"detail": "A valid date is required."}, status=400)
+        records = {r.employee_id: r for r in models.StaffAttendance.objects.filter(date=day)}
+        on_leave = set(
+            models.LeaveRequest.objects.filter(status="APPROVED", start_date__lte=day, end_date__gte=day)
+            .values_list("employee_id", flat=True)
+        )
+        rows = []
+        for e in models.Employee.objects.filter(is_active=True, is_removed=False):
+            r = records.get(e.id)
+            rows.append({
+                "employee": e.id, "full_name": e.full_name, "job_title": e.job_title,
+                "time_in": r.time_in.strftime("%H:%M") if r and r.time_in else "",
+                "time_out": r.time_out.strftime("%H:%M") if r and r.time_out else "",
+                "on_leave": e.id in on_leave,
+            })
+        return Response(rows)
+
+    @action(detail=False, methods=["post"])
+    def mark(self, request):
+        """{employee, date, time_in?, time_out?} - send "" to clear a time."""
+        day = parse_date_param(request.data.get("date"))
+        if not day:
+            return Response({"detail": "A valid date is required."}, status=400)
+        employee = generics.get_object_or_404(models.Employee, pk=request.data.get("employee"))
+        record = models.StaffAttendance.objects.filter(employee=employee, date=day).first() or \
+            models.StaffAttendance(employee=employee, date=day)
+        for field in ("time_in", "time_out"):
+            if field in request.data:
+                raw = request.data.get(field)
+                try:
+                    setattr(record, field, datetime.strptime(raw, "%H:%M").time() if raw else None)
+                except (TypeError, ValueError):
+                    return Response({"detail": "Time must look like 07:45."}, status=400)
+        if record.time_out and (not record.time_in or record.time_out < record.time_in):
+            return Response({"detail": "Time out must be after time in."}, status=400)
+        record.marked_by = request.user
+        record.save()
+        return Response({"saved": True})
+
+
+def parse_date_param(value):
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+class FinanceReportView(APIView):
+    """
+    GET /finance-report/?year=2026
+    Month by month: money received (fees + other payments), expenses, salaries
+    paid, and what is left.
+    """
+    permission_classes = [CanRunPayroll]
+
+    def get(self, request):
+        try:
+            year = int(request.query_params.get("year") or timezone.localdate().year)
+        except ValueError:
+            return Response({"detail": "Invalid year."}, status=400)
+
+        def by_month(queryset, date_field, amount_field):
+            rows = queryset.filter(**{f"{date_field}__year": year}).values(f"{date_field}__month") \
+                .annotate(total=Sum(amount_field))
+            return {r[f"{date_field}__month"]: float(r["total"] or 0) for r in rows}
+
+        # .order_by() clears default ordering, which would otherwise split the groups
+        fees = by_month(models.Payment.objects.order_by(), "paid_at", "amount")
+        other = by_month(models.MiscPayment.objects.order_by(), "paid_at", "total_amount")
+        expenses = by_month(models.Expense.objects.order_by(), "expense_date", "total_amount")
+        payroll = {
+            r["run__month"]: float(r["total"] or 0)
+            for r in models.PayrollItem.objects.order_by()
+            .filter(run__year=year, run__status=models.PayrollRun.Status.PAID)
+            .values("run__month").annotate(total=Sum("net_pay"))
+        }
+
+        months = []
+        for m in range(1, 13):
+            row = {"month": m, "fees": fees.get(m, 0), "other_income": other.get(m, 0),
+                   "expenses": expenses.get(m, 0), "payroll": payroll.get(m, 0)}
+            row["revenue"] = round(row["fees"] + row["other_income"], 2)
+            row["profit"] = round(row["revenue"] - row["expenses"] - row["payroll"], 2)
+            months.append(row)
+        totals = {k: round(sum(r[k] for r in months), 2) for k in months[0] if k != "month"}
+        return Response({"year": year, "months": months, "totals": totals})

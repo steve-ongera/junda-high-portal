@@ -6,6 +6,13 @@ import { NAV_BY_ROLE } from "../config/navigation";
 
 const STORAGE_KEY = "sidebar-closed-groups";
 
+// Staff links, added under the menu from config/navigation.js.
+const STAFF_LINKS = [
+  { to: "/staff/payroll", label: "Payroll & Profit", icon: "bi-cash-stack", roles: ["ADMIN", "DIRECTOR", "FINANCE"] },
+  { to: "/staff/attendance", label: "Staff Attendance", icon: "bi-clock-history", roles: ["ADMIN", "SECRETARY", "DIRECTOR", "PRINCIPAL"] },
+  { to: "/staff/leave", label: "Leave", icon: "bi-calendar2-check", roles: ["ADMIN", "DIRECTOR", "PRINCIPAL", "SECRETARY", "TEACHER", "FINANCE"] },
+];
+
 /**
  * Sidebar driven by useSidebar() and config/navigation.js.
  * - Desktop: `collapsed` hides it completely.
@@ -16,7 +23,10 @@ const STORAGE_KEY = "sidebar-closed-groups";
  */
 export default function Sidebar({ isDesktop, collapsed, mobileOpen, onClose }) {
   const { user } = useAuth();
-  const groups = user ? NAV_BY_ROLE[user.role] || [] : [];
+  const staffItems = user ? STAFF_LINKS.filter((l) => l.roles.includes(user.role)) : [];
+  const groups = user
+    ? [...(NAV_BY_ROLE[user.role] || []), ...(staffItems.length ? [{ label: "Staff", items: staffItems }] : [])]
+    : [];
 
   // Every section starts open; we only remember the ones the user closes.
   const [closedGroups, setClosedGroups] = useState(() => {

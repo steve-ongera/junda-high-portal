@@ -1603,3 +1603,121 @@ class ExamPaperSetup(models.Model):
     def __str__(self):
         state = f"/{self.max_marks}" if self.is_sat else "not sat"
         return f"{self.exam_id} {self.classroom_id} {self.subject.code} {self.paper_id or 'single'}: {state}"
+
+
+# ---------------------------------------------------------------------------
+# 16. STAFF: PAYROLL, LEAVE AND DAILY ATTENDANCE
+# No statutory deductions (SHA / SHIF / NHIF etc.): net pay = salary + allowances.
+# ---------------------------------------------------------------------------
+class Employee(models.Model):
+    """Anyone the school pays. `user` is empty for workers who have no login."""
+    user = models.OneToOneField(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="employee")
+    full_name = models.CharField(max_length=150)
+    job_title = models.CharField(max_length=100, blank=True)
+    phone = models.CharField(max_length=20, blank=True)
+    pay_account = models.CharField(max_length=100, blank=True, help_text="Where salary is sent: M-Pesa no. or bank account")
+    basic_salary = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    join_date = models.DateField(null=True, blank=True, help_text="Blank = was already employed (full month)")
+    left_date = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    is_removed = models.BooleanField(default=False)  # deleted by the user; paid history is kept
+
+    class Meta:
+        db_table = "employees"
+        ordering = ["full_name"]
+
+    def __str__(self):
+        return self.full_name
+
+
+class EmployeeAllowance(models.Model):
+    """A monthly allowance, e.g. House, Transport, Responsibility."""
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="allowances")
+    name = models.CharField(max_length=80)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        db_table = "employee_allowances"
+
+
+class PayrollRun(models.Model):
+    """
+    One payment batch for a month. A month can have more than one: a second
+    run picks up only people not already in an earlier one (late joiners).
+    """
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft (preview)"
+        PAID = "PAID", "Paid"
+
+    year = models.PositiveIntegerField()
+    month = models.PositiveSmallIntegerField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="payrolls_prepared")
+    created_at = models.DateTimeField(auto_now_add=True)
+    paid_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="payrolls_paid")
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "payroll_runs"
+        ordering = ["-year", "-month", "-id"]
+
+
+class PayrollItem(models.Model):
+    """A snapshot of one person's pay, so later salary changes don't alter history."""
+    run = models.ForeignKey(PayrollRun, on_delete=models.CASCADE, related_name="items")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="payroll_items")
+    full_name = models.CharField(max_length=150)
+    job_title = models.CharField(max_length=100, blank=True)
+    pay_account = models.CharField(max_length=100, blank=True)
+    basic_salary = models.DecimalField(max_digits=12, decimal_places=2)
+    allowances = models.JSONField(default=list, blank=True)
+    allowance_total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    days_paid = models.PositiveSmallIntegerField()
+    days_in_month = models.PositiveSmallIntegerField()
+    net_pay = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        db_table = "payroll_items"
+        ordering = ["full_name"]
+        unique_together = ("run", "employee")
+
+
+class LeaveRequest(models.Model):
+    class Type(models.TextChoices):
+        ANNUAL = "ANNUAL", "Annual leave"
+        SICK = "SICK", "Sick leave"
+        COMPASSIONATE = "COMPASSIONATE", "Compassionate leave"
+        PARENTAL = "PARENTAL", "Maternity / Paternity leave"
+        LEAVE_OUT = "LEAVE_OUT", "Leave-out (permission)"
+        OTHER = "OTHER", "Other"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        APPROVED = "APPROVED", "Approved"
+        REJECTED = "REJECTED", "Rejected"
+
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="leave_requests")
+    leave_type = models.CharField(max_length=20, choices=Type.choices, default=Type.LEAVE_OUT)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    reason = models.TextField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
+    reviewed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="leave_reviews")
+    review_note = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "leave_requests"
+        ordering = ["-created_at"]
+
+
+class StaffAttendance(models.Model):
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="attendance")
+    date = models.DateField()
+    time_in = models.TimeField(null=True, blank=True)
+    time_out = models.TimeField(null=True, blank=True)
+    marked_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="attendance_marked")
+
+    class Meta:
+        db_table = "staff_attendance"
+        unique_together = ("employee", "date")

@@ -1615,3 +1615,86 @@ class MiscPaymentListSerializer(serializers.ModelSerializer):
 
     def get_items(self, obj):
         return ", ".join(l.description for l in obj.lines.all())
+
+
+# ---------------------------------------------------------------------------
+# STAFF: PAYROLL, LEAVE, ATTENDANCE
+# ---------------------------------------------------------------------------
+class EmployeeAllowanceSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = models.EmployeeAllowance
+        fields = ["name", "amount"]
+
+
+class EmployeeSerializer(serializers.ModelSerializer):
+    allowances = EmployeeAllowanceSerializer(many=True, required=False)
+    role = serializers.CharField(source="user.role", read_only=True, default=None)
+
+    class Meta:
+        model = models.Employee
+        fields = ["id", "full_name", "job_title", "phone", "pay_account", "basic_salary",
+                  "join_date", "left_date", "is_active", "role", "allowances"]
+
+    def validate(self, attrs):
+        amounts = [attrs.get("basic_salary", 0)] + [a["amount"] for a in attrs.get("allowances", [])]
+        if any(a < 0 for a in amounts):
+            raise serializers.ValidationError({"detail": "Salary and allowances cannot be negative."})
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        allowances = validated_data.pop("allowances", [])
+        employee = models.Employee.objects.create(**validated_data)
+        for a in allowances:
+            employee.allowances.create(**a)
+        return employee
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        allowances = validated_data.pop("allowances", None)
+        instance = super().update(instance, validated_data)
+        if allowances is not None:
+            instance.allowances.all().delete()
+            for a in allowances:
+                instance.allowances.create(**a)
+        return instance
+
+
+class PayrollItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = models.PayrollItem
+        fields = ["id", "employee", "full_name", "job_title", "pay_account", "basic_salary",
+                  "allowances", "allowance_total", "days_paid", "days_in_month", "net_pay"]
+
+
+class PayrollRunSerializer(serializers.ModelSerializer):
+    items = PayrollItemSerializer(many=True, read_only=True)
+    total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = models.PayrollRun
+        fields = ["id", "year", "month", "status", "created_at", "paid_at", "total", "items"]
+
+    def get_total(self, obj):
+        return float(sum(i.net_pay for i in obj.items.all()))
+
+
+class LeaveRequestSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source="employee.full_name", read_only=True)
+    leave_type_display = serializers.CharField(source="get_leave_type_display", read_only=True)
+    mine = serializers.SerializerMethodField()
+
+    class Meta:
+        model = models.LeaveRequest
+        fields = ["id", "employee", "employee_name", "leave_type", "leave_type_display", "start_date",
+                  "end_date", "reason", "status", "review_note", "created_at", "mine"]
+        read_only_fields = ["status", "review_note", "created_at"]
+        extra_kwargs = {"employee": {"required": False}}
+
+    def get_mine(self, obj):
+        return obj.employee.user_id == self.context["request"].user.id
+
+    def validate(self, attrs):
+        if attrs["end_date"] < attrs["start_date"]:
+            raise serializers.ValidationError({"detail": "The end date is before the start date."})
+        return attrs

@@ -417,3 +417,31 @@ export const gradingApi = {
 
 
 export default api;
+
+// ---- Staff: payroll, leave, attendance, profit report ----
+export const payrollApi = {
+  employees: (removed) => api.get("/employees/", { params: removed ? { removed: 1 } : {} }),
+  createEmployee: (p) => api.post("/employees/", p),
+  updateEmployee: (id, p) => api.patch(`/employees/${id}/`, p),
+  deleteEmployee: (id) => api.delete(`/employees/${id}/`),
+  restoreEmployee: (id) => api.post(`/employees/${id}/restore/`),
+  importStaff: () => api.post("/employees/import_staff/"),
+  runs: () => api.get("/payroll-runs/"),
+  prepare: (year, month) => api.post("/payroll-runs/prepare/", { year, month }),
+  updateItem: (runId, p) => api.post(`/payroll-runs/${runId}/update_item/`, p),
+  markPaid: (runId) => api.post(`/payroll-runs/${runId}/mark_paid/`),
+  discard: (runId) => api.post(`/payroll-runs/${runId}/discard/`),
+  financeReport: (year) => api.get("/finance-report/", { params: { year } }),
+};
+
+export const leaveApi = {
+  list: () => api.get("/leave-requests/"),
+  create: (p) => api.post("/leave-requests/", p),
+  cancel: (id) => api.delete(`/leave-requests/${id}/`),
+  review: (id, status, note) => api.post(`/leave-requests/${id}/review/`, { status, note }),
+};
+
+export const staffAttendanceApi = {
+  list: (date) => api.get("/staff-attendance/", { params: { date } }),
+  mark: (p) => api.post("/staff-attendance/mark/", p),
+};
