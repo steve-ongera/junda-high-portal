@@ -855,8 +855,8 @@ export default function FinancePayments() {
   };
 
   // ---------------------------------------------------------------------
-  // ALUMNI - register a past Form 4 leaver with their outstanding balance,
-  // then continue straight into the normal payment flow.
+  // ALUMNI - register a past Form 4 leaver with their outstanding balance
+  // (0 if fully paid). Those who owe continue into the normal payment flow.
   // ---------------------------------------------------------------------
   const EMPTY_ALUMNI = {
     first_name: "",
@@ -893,12 +893,19 @@ export default function FinancePayments() {
 
       const { data } = await financeApi.registerAlumni(payload);
       setAlumniDraft(EMPTY_ALUMNI);
+      // A 0 balance is allowed. Only alumni who owe money go on to the Payment tab,
+      // because that tab lists students with an outstanding balance.
+      const owes = Number(data.balance) > 0;
       setMessage(
-        `${data.student_name} registered as alumni (${data.admission_no}) with a balance of KES ${currency(data.balance)}. You can record their payment below.`
+        owes
+          ? `${data.student_name} registered as alumni (${data.admission_no}) with a balance of KES ${currency(data.balance)}. You can record their payment below.`
+          : `${data.student_name} registered as alumni (${data.admission_no}) with no outstanding balance.`
       );
       setMessageType("success");
-      setActiveTab("payment");
-      setStudentQuery(data.admission_no);
+      if (owes) {
+        setActiveTab("payment");
+        setStudentQuery(data.admission_no);
+      }
     } catch (err) {
       setAlumniError(firstErrorMessage(err.response?.data, "Could not register the alumnus."));
     } finally {
@@ -3074,11 +3081,12 @@ export default function FinancePayments() {
         <div className="card p-4 mb-4">
           <h6 className="mb-1" style={{ fontWeight: 700, color: "var(--ink-900)" }}>
             <i className="bi bi-mortarboard me-2" style={{ color: "var(--blue-700)" }}></i>
-            Register Alumnus with Balance
+            Register Alumnus
           </h6>
           <p className="text-muted-soft mb-3" style={{ fontSize: "var(--fs-sm)" }}>
-            For past Form 4 leavers who are not in the system. Enter their details and the
-            balance they still owe, then you will be taken to the normal payment screen.
+            For past Form 4 leavers who are not in the system. Enter their details and any
+            balance they still owe (0 if fully paid). If they owe money, you will be taken to
+            the payment screen.
           </p>
 
           {alumniError && (
@@ -3146,8 +3154,10 @@ export default function FinancePayments() {
                   type="number"
                   className="form-control"
                   required
-                  min="1"
+                  min="0"
                   step="0.01"
+                  placeholder="Enter 0 if fully paid"
+                  onWheel={(e) => e.currentTarget.blur()}
                   value={alumniDraft.balance}
                   onChange={(e) => setAlumniField("balance", e.target.value)}
                 />
@@ -3172,7 +3182,7 @@ export default function FinancePayments() {
 
             <div className="mt-4">
               <button type="submit" className="btn btn-primary" disabled={alumniSaving}>
-                {alumniSaving ? "Registering..." : "Register & Continue to Payment"}
+                {alumniSaving ? "Registering..." : "Register Alumnus"}
               </button>
             </div>
           </form>
