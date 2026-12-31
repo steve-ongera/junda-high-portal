@@ -1562,7 +1562,7 @@ class AlumniRegisterSerializer(serializers.Serializer):
     last_name = serializers.CharField(max_length=150)
     gender = serializers.ChoiceField(choices=models.StudentProfile.Gender.choices)
     leaving_year = serializers.IntegerField(min_value=1990, max_value=2100)
-    balance = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("1"))
+    balance = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0"))
     admission_no = serializers.CharField(required=False, allow_blank=True, max_length=30)
     phone_number = serializers.CharField(required=False, allow_blank=True, max_length=20)
     national_id = serializers.CharField(required=False, allow_blank=True, max_length=20)

@@ -3406,8 +3406,8 @@ def register_alumni_with_balance(
     reports work with no special cases.
     """
     balance = Decimal(str(balance))
-    if balance <= 0:
-        raise ValueError("The outstanding balance must be greater than zero.")
+    if balance < 0:
+        raise ValueError("The outstanding balance cannot be negative.")
 
     current_year = models.AcademicYear.objects.filter(is_current=True).first()
     if current_year and leaving_year >= current_year.year:
