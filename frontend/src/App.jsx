@@ -1,17 +1,14 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import ProtectedRoute from "./components/ProtectedRoute";
 import AppLayout from "./components/AppLayout";
 import PageLoader from "./components/PageLoader";
+// public website pages (eager, so there is no loader flash for visitors)
+import PublicPage from "./public/PublicPage";
+import { PAGES } from "./public/content";
 
-// ---------------------------------------------------------------------------
-// Every page is lazy-loaded: its code is only downloaded when someone opens
-// it, which makes the first visit to the domain much lighter. While a page
-// downloads, a <Suspense> boundary shows the circular loader.
-// (AuthProvider, ProtectedRoute, AppLayout and PageLoader stay eager so the
-// shell and the loader itself are always available.)
-// ---------------------------------------------------------------------------
+// Portal pages are lazy-loaded.
 const Login = lazy(() => import("./pages/Login"));
 const ForgotPassword = lazy(() => import("./pages/ForgotPassword"));
 const ResetPassword = lazy(() => import("./pages/ResetPassword"));
@@ -21,7 +18,7 @@ const Notifications = lazy(() => import("./pages/Notifications"));
 const VerifyReportCard = lazy(() => import("./pages/VerifyReportCard"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 
-// help & support - shared across ADMIN / TEACHER / FINANCE / STUDENT / etc.
+// help & support
 const UserManual = lazy(() => import("./pages/UserManual"));
 const ContactDeveloper = lazy(() => import("./pages/ContactDeveloper"));
 
@@ -56,19 +53,10 @@ const AdminFinanceCollections = lazy(() => import("./pages/admin/finance/Collect
 const AdminFinanceClassAnalysis = lazy(() => import("./pages/admin/finance/ClassAnalysis"));
 const AdminFinanceDetailedReport = lazy(() => import("./pages/admin/finance/DetailedReport"));
 
-// director (school owner) - own dashboard + own all-time payments page;
-// everywhere else it reuses the Admin page components above (imported once,
-// mounted under /director/*)
+// director, principal, secretary
 const DirectorDashboard = lazy(() => import("./pages/director/Dashboard"));
 const DirectorPayments = lazy(() => import("./pages/director/Payments"));
-
-// principal — own dashboard only; everywhere else it reuses the Admin
-// page components above (imported once, mounted under /principal/*)
 const PrincipalDashboard = lazy(() => import("./pages/principal/Dashboard"));
-
-// secretary — own dashboard only; everywhere else it reuses the Admin
-// (and, for Fee Structures/Invoices/Payments/Verify Receipt, the Finance)
-// page components imported above, mounted under /secretary/*
 const SecretaryDashboard = lazy(() => import("./pages/secretary/Dashboard"));
 
 // finance
@@ -80,11 +68,10 @@ const FinanceExpenses = lazy(() => import("./pages/finance/Expenses"));
 const FinanceCollections = lazy(() => import("./pages/finance/Collections"));
 const FinanceClassAnalysis = lazy(() => import("./pages/finance/ClassAnalysis"));
 const FinanceDetailedReport = lazy(() => import("./pages/finance/DetailedReport"));
-import FinanceVerifyReceipt from "./pages/finance/FinanceVerifyReceipt";
+const FinanceVerifyReceipt = lazy(() => import("./pages/finance/FinanceVerifyReceipt"));
 const FeeUpdateCards = lazy(() => import("./pages/finance/FeeUpdateCards"));
 const VerifyGatepass = lazy(() => import("./pages/VerifyGatepass"));
 
-// grading scales - one page, mounted for ADMIN (/admin/grading) and PRINCIPAL (/principal/grading)
 const GradingScales = lazy(() => import("./pages/admin/GradingScales"));
 
 // teacher
@@ -107,19 +94,16 @@ const ParentChildren = lazy(() => import("./pages/parent/Children"));
 const ParentResults = lazy(() => import("./pages/parent/Results"));
 const ParentFees = lazy(() => import("./pages/parent/Fees"));
 
-// staff: payroll, attendance, leave
+// staff
 const Payroll = lazy(() => import("./pages/Payroll"));
 const StaffAttendance = lazy(() => import("./pages/StaffAttendance"));
 const Leave = lazy(() => import("./pages/Leave"));
 
-// communications & messaging - shared across roles
+// communications
 const Communications = lazy(() => import("./pages/Communications"));
 const Messages = lazy(() => import("./pages/Messages"));
 
-// ---------------------------------------------------------------------------
-// Route guards. These sit INSIDE AppLayout, so their Suspense fallback is the
-// inline loader: the sidebar and navbar stay on screen while a page loads.
-// ---------------------------------------------------------------------------
+// Route guard: sidebar and navbar stay on screen while a page loads.
 function Guarded({ roles, children }) {
   return (
     <ProtectedRoute allowedRoles={roles}>
@@ -128,8 +112,7 @@ function Guarded({ roles, children }) {
   );
 }
 
-// ADMIN can open every page in these role sections. Teacher, Student and
-// Parent pages stay private to their own role.
+// ADMIN can open every page in these role sections.
 const ADMIN_ACCESSIBLE = ["FINANCE", "PRINCIPAL", "SECRETARY", "DIRECTOR"];
 
 function RoleSection({ role, children }) {
@@ -137,29 +120,24 @@ function RoleSection({ role, children }) {
   return <Guarded roles={roles}>{children}</Guarded>;
 }
 
-// Gate Pass verification (scanning a Fee Update Card's QR, or looking one
-// up manually): every signed-in role EXCEPT the student themself. A
-// student is exactly who the card is about, so they're deliberately left
-// out here - everyone else (gate/security-facing staff, teachers,
-// parents dropping off a child, finance/admin/secretary/principal/director)
-// can verify one.
+// every signed-in role except STUDENT
 const GATEPASS_VERIFIER_ROLES = ["ADMIN", "DIRECTOR", "PRINCIPAL", "SECRETARY", "TEACHER", "PARENT", "FINANCE"];
 
-// Help & support pages
 const HELP_ROLES = ["ADMIN", "DIRECTOR", "TEACHER", "FINANCE", "STUDENT", "PRINCIPAL", "SECRETARY"];
 
 export default function App() {
   return (
     <AuthProvider>
-      {/* Outer boundary: full-screen loader for public pages (login, reset,
-          verify) and for anything that loads outside the app layout. */}
       <Suspense fallback={<PageLoader />}>
         <Routes>
+          {/* PUBLIC WEBSITE: /, /about, /contact ... */}
+          {PAGES.map((p) => (
+            <Route key={p.path} path={p.path} element={<PublicPage page={p} />} />
+          ))}
+
           <Route path="/login" element={<Login />} />
           <Route path="/verify-report-card/:token" element={<VerifyReportCard />} />
-          {/* Student-only self-service password reset. Admin/Teacher/Finance
-              accounts are deliberately NOT reachable here - see AdminUsers /
-              SecurityMonitor for staff password resets and unlocks. */}
+          {/* student-only self-service password reset */}
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password/:token" element={<ResetPassword />} />
 
@@ -170,34 +148,21 @@ export default function App() {
             <Route path="/messages" element={<Guarded><Messages /></Guarded>} />
             <Route path="/notifications" element={<Guarded><Notifications /></Guarded>} />
 
-            {/* GATE PASS VERIFICATION - moved inside the authenticated shell
-                (it used to be a fully public route). Reachable two ways
-                under the SAME guard: "/verify-gatepass" from a sidebar link
-                for typing/looking a card up manually, and
-                "/verify-gatepass/:token" for the deep link a Fee Update
-                Card's QR code opens. Every role except STUDENT can use
-                either - see GATEPASS_VERIFIER_ROLES above. */}
-            <Route
-              path="/verify-gatepass"
-              element={<Guarded roles={GATEPASS_VERIFIER_ROLES}><VerifyGatepass /></Guarded>}
-            />
-            <Route
-              path="/verify-gatepass/:token"
-              element={<Guarded roles={GATEPASS_VERIFIER_ROLES}><VerifyGatepass /></Guarded>}
-            />
+            {/* GATE PASS */}
+            <Route path="/verify-gatepass" element={<Guarded roles={GATEPASS_VERIFIER_ROLES}><VerifyGatepass /></Guarded>} />
+            <Route path="/verify-gatepass/:token" element={<Guarded roles={GATEPASS_VERIFIER_ROLES}><VerifyGatepass /></Guarded>} />
 
-            {/* FEE UPDATE CARDS - one path per role, same page component */}
+            {/* FEE UPDATE CARDS */}
             <Route path="/finance/fee-cards" element={<RoleSection role="FINANCE"><FeeUpdateCards /></RoleSection>} />
             <Route path="/secretary/fee-cards" element={<RoleSection role="SECRETARY"><FeeUpdateCards /></RoleSection>} />
             <Route path="/admin/fee-cards" element={<RoleSection role="ADMIN"><FeeUpdateCards /></RoleSection>} />
             <Route path="/principal/fee-cards" element={<RoleSection role="PRINCIPAL"><FeeUpdateCards /></RoleSection>} />
 
-            {/* HELP & SUPPORT - see HELP_ROLES above.
-                Adjust that array if you want PARENT included too. */}
+            {/* HELP & SUPPORT */}
             <Route path="/user-manual" element={<Guarded roles={HELP_ROLES}><UserManual /></Guarded>} />
             <Route path="/contact-developer" element={<Guarded roles={HELP_ROLES}><ContactDeveloper /></Guarded>} />
 
-            {/* STAFF - payroll, daily attendance, leave */}
+            {/* STAFF */}
             <Route path="/staff/payroll" element={<Guarded roles={["ADMIN", "DIRECTOR", "FINANCE"]}><Payroll /></Guarded>} />
             <Route path="/staff/attendance" element={<Guarded roles={["ADMIN", "SECRETARY", "DIRECTOR", "PRINCIPAL"]}><StaffAttendance /></Guarded>} />
             <Route path="/staff/leave" element={<Guarded roles={["ADMIN", "DIRECTOR", "PRINCIPAL", "SECRETARY", "TEACHER", "FINANCE"]}><Leave /></Guarded>} />
@@ -219,7 +184,6 @@ export default function App() {
             <Route path="/admin/users" element={<RoleSection role="ADMIN"><AdminUsers /></RoleSection>} />
             <Route path="/admin/security" element={<RoleSection role="ADMIN"><AdminSecurityMonitor /></RoleSection>} />
             <Route path="/admin/grading" element={<RoleSection role="ADMIN"><GradingScales /></RoleSection>} />
-
             <Route path="/admin/reports" element={<RoleSection role="ADMIN"><AdminReports /></RoleSection>} />
             <Route path="/admin/calendar" element={<RoleSection role="ADMIN"><AdminCalendar /></RoleSection>} />
             <Route path="/admin/settings" element={<RoleSection role="ADMIN"><AdminSettings /></RoleSection>} />
@@ -227,7 +191,7 @@ export default function App() {
             <Route path="/admin/clearance" element={<RoleSection role="ADMIN"><AdminClearance /></RoleSection>} />
             <Route path="/admin/letters" element={<RoleSection role="ADMIN"><AdminLetters /></RoleSection>} />
 
-            {/* ADMIN finance tools (same pages Finance and Director use) */}
+            {/* ADMIN finance tools */}
             <Route path="/admin/invoices" element={<RoleSection role="ADMIN"><FinanceInvoices /></RoleSection>} />
             <Route path="/admin/payments" element={<RoleSection role="ADMIN"><FinancePayments /></RoleSection>} />
             <Route path="/admin/all-payments" element={<RoleSection role="ADMIN"><DirectorPayments /></RoleSection>} />
@@ -238,15 +202,7 @@ export default function App() {
             <Route path="/admin/finance-reports/class-analysis" element={<RoleSection role="ADMIN"><AdminFinanceClassAnalysis /></RoleSection>} />
             <Route path="/admin/finance-reports/detailed" element={<RoleSection role="ADMIN"><AdminFinanceDetailedReport /></RoleSection>} />
 
-            {/* DIRECTOR (school owner) — own dashboard and own all-time
-                Payments page, plus the same Admin page components reused
-                for oversight: students, classes, rankings, calendar,
-                reports & analytics, expenses and the three finance
-                reports (collections, class analysis, student balances).
-                This is a READ-ONLY role: the backend must let a DIRECTOR
-                through on GET only (see IsDirectorReadOnly in utils.py),
-                so any create/edit/delete button on a reused page will
-                simply 403. */}
+            {/* DIRECTOR - read only */}
             <Route path="/director" element={<RoleSection role="DIRECTOR"><DirectorDashboard /></RoleSection>} />
             <Route path="/director/payments" element={<RoleSection role="DIRECTOR"><DirectorPayments /></RoleSection>} />
             <Route path="/director/finance-reports/collections" element={<RoleSection role="DIRECTOR"><AdminFinanceCollections /></RoleSection>} />
@@ -259,20 +215,7 @@ export default function App() {
             <Route path="/director/calendar" element={<RoleSection role="DIRECTOR"><AdminCalendar /></RoleSection>} />
             <Route path="/director/reports" element={<RoleSection role="DIRECTOR"><AdminReports /></RoleSection>} />
 
-            {/* PRINCIPAL — own dashboard, plus the same Admin page
-                components reused for oversight (read-leaning: classes,
-                exams, rankings, promotion previews, calendar, clearance,
-                students, teacher allocation, reports, announcements,
-                letters, grading scales), plus Student Balance & Reports
-                and Fee Update Cards (the latter is declared with the
-                other Fee Update Cards routes above).
-                Requires the backend permission_classes swaps in
-                08/09_*_patch.py so these endpoints actually let a
-                PRINCIPAL account through. The detailed finance report
-                and fee-card endpoints will 403 for a PRINCIPAL until
-                their permission classes are widened to include it.
-                Grading Scales: the backend (CanManageGrading) lets a
-                PRINCIPAL read schemes but not create/edit/publish them. */}
+            {/* PRINCIPAL */}
             <Route path="/principal" element={<RoleSection role="PRINCIPAL"><PrincipalDashboard /></RoleSection>} />
             <Route path="/principal/students" element={<RoleSection role="PRINCIPAL"><AdminStudents /></RoleSection>} />
             <Route path="/principal/classrooms" element={<RoleSection role="PRINCIPAL"><AdminClassrooms /></RoleSection>} />
@@ -288,25 +231,7 @@ export default function App() {
             <Route path="/principal/letters" element={<RoleSection role="PRINCIPAL"><AdminLetters /></RoleSection>} />
             <Route path="/principal/finance-reports/detailed" element={<RoleSection role="PRINCIPAL"><AdminFinanceDetailedReport /></RoleSection>} />
 
-            {/* SECRETARY — own dashboard, plus the front-office slice of
-                the Admin tools: admitting/managing student records,
-                guardians, the clearance desk, classes/calendar for
-                reference, announcements and letters — plus Timetable
-                Management, Teacher Allocation, Mark Entry, Exams,
-                Rankings, Promotions (all reusing the matching Admin page
-                components), and a full Finance slice: Fee Structures,
-                Expenses, Invoices, Payments, Verify Receipt and the
-                Detailed finance report (reusing the Finance/Admin page
-                components).
-                NOTE: several of these endpoints (Timetable, Teacher
-                Allocation, Mark Entry, Exams, Rankings, Promotions,
-                Fee Structures, Expenses, Invoices, Payments, Verify
-                Receipt, Detailed Report) are currently permissioned
-                IsAdmin / IsAdminOrFinance on the backend
-                (see utils.py / views.py). The pages will render for a
-                SECRETARY account, but API calls will 403 until the
-                matching permission classes are widened to include
-                SECRETARY, the same way the PRINCIPAL patch above did. */}
+            {/* SECRETARY */}
             <Route path="/secretary" element={<RoleSection role="SECRETARY"><SecretaryDashboard /></RoleSection>} />
             <Route path="/secretary/students" element={<RoleSection role="SECRETARY"><AdminStudents /></RoleSection>} />
             <Route path="/secretary/parents" element={<RoleSection role="SECRETARY"><AdminParents /></RoleSection>} />
@@ -362,23 +287,14 @@ export default function App() {
             <Route path="/finance/reports/class-analysis" element={<RoleSection role="FINANCE"><FinanceClassAnalysis /></RoleSection>} />
             <Route path="/finance/reports/detailed" element={<RoleSection role="FINANCE"><FinanceDetailedReport /></RoleSection>} />
 
-            {/* COMMUNICATIONS - Admin, Finance, Principal and Secretary can
-                all broadcast; each keeps its own path so the sidebar entry
-                sits naturally in its own role group */}
+            {/* COMMUNICATIONS */}
             <Route path="/admin/communications" element={<RoleSection role="ADMIN"><Communications /></RoleSection>} />
             <Route path="/finance/communications" element={<RoleSection role="FINANCE"><Communications /></RoleSection>} />
 
-            <Route path="/" element={<Navigate to="/login" replace />} />
-
-            {/* Any signed-in user hitting an unknown path within the app
-                shell (e.g. a stale link under their role) sees 404 with
-                the sidebar/navbar still in place, instead of a blank page
-                or an unexplained redirect. */}
+            {/* unknown path while signed in */}
             <Route path="*" element={<Guarded><NotFound /></Guarded>} />
           </Route>
 
-          {/* Anything outside the app shell entirely (typo'd URL, dead
-              bookmark, no session) gets the same 404 page, full-screen. */}
           <Route path="*" element={<NotFound />} />
         </Routes>
       </Suspense>

@@ -2028,7 +2028,7 @@ export default function Letters() {
             ["schoolAddress", "Address", "col-md-6", "e.g. P.O. Box 87073, Mombasa"],
             ["schoolPhone", "Phone", "col-md-4", "e.g. 0722 745241"],
             ["schoolEmail", "Email", "col-md-4", "e.g. info@jundahigh.sc.ke"],
-            ["principalName", "Principal's name", "col-md-4", "e.g. Mr. John Kamau"],
+            ["principalName", "Principal's name", "col-md-4", "e.g. Mr. Silas Lukas"],
             ["schoolMotto", "Motto (optional)", "col-12", "e.g. Strive to Excell"],
           ].map(([key, label, col, ph]) => (
             <div key={key} className={`col-12 ${col}`}>
